@@ -1,0 +1,51 @@
+# ProteoBench autopilot settings. Copy to /etc/proteobench-autopilot/autopilot.yaml (or anywhere)
+# and pass it with --config. Paths are absolute.
+
+# Your working ProteoRunners config: images, datasets on disk, threads. The autopilot copies
+# from it per job and never edits it. Run `nextflow run proteobench.nf` with it once by hand first.
+proteorunners_config: /srv/proteobench/runs/config.yaml
+
+# Python of an environment with `proteobench` installed from a checkout that includes the
+# recommender (PR #1193). Used for suggestions and for the local check of each result.
+proteobench_python: /srv/proteobench/venvs/proteobench/bin/python
+
+# Python of the environment the orchestrator runs in (pyyaml + claude-agent-sdk). Defaults to
+# the one running the orchestrator.
+# runners_python: /srv/proteobench/venvs/autopilot/bin/python
+
+# Ledger, plan cache, per-job review folders, maintenance worktrees, cycle summaries.
+state_dir: /srv/proteobench/autopilot
+
+model_run: claude-sonnet-5-5          # run agent: config choices and failure diagnosis
+model_maintenance: claude-opus-5-5    # maintenance agent: repo edits and PRs
+plan_max_age_hours: 20
+
+selection:
+  kinds: [vary_parameter, new_release, new_version, thin_tool, missing_tool]
+  modules: []                          # empty = every module with a ProteoRunners dataset
+  runners: [sage, alphadia, diann, maxquant, fragpipe]
+
+limits:
+  jobs_per_cycle: 3
+  maintenance_per_cycle: 1
+  run_attempts: 3                      # docker runs per job (the agent fixes its config in between)
+  run_timeout_hours: 12
+  agent_max_turns: 60                  # per agent session
+  agent_budget_usd: 3.0                # per job or maintenance task, all sessions together
+  daily_budget_usd: 25.0               # hard stop for the day
+  cooldown_days: 30                    # before the same suggestion is tried again
+
+maintenance:
+  enabled: true
+  repo: Proteobench/ProteoRunners
+  base_branch: main
+  # Fine-grained token: this one repository, Contents read/write + Pull requests read/write.
+  # Readable only by the autopilot user. Agents never see it.
+  github_token_file: /etc/proteobench-autopilot/github_token
+  # A dataset on disk per runner, used to preflight a new version entry.
+  preflight_dataset:
+    diann: HYE_Astral
+    alphadia: HYE_Astral
+    sage: HYE_DDA_Orbitrap
+    maxquant: HYE_DDA_Orbitrap
+    fragpipe: HYE_DDA_Orbitrap

@@ -1,0 +1,299 @@
+[
+ {
+  "kind": "thin_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": null,
+  "direction": null,
+  "text": "DIA-NN has only two submissions here. Another DIA-NN submission with different settings would show how much it depends on its parameters.",
+  "weight": 2
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "MaxQuant",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no MaxQuant submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "FragPipe (DIA-NN quant)",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no FragPipe (DIA-NN quant) submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "FragPipe",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no FragPipe submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "Spectronaut",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no Spectronaut submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "thin_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": null,
+  "direction": null,
+  "text": "AlphaDIA has only one submission here. Another AlphaDIA submission with different settings would show how much it depends on its parameters.",
+  "weight": 2
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "MSAID",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no MSAID submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "PEAKS",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no PEAKS submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "new_release",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": null,
+  "direction": null,
+  "text": "AlphaDIA 2.0.1 is the newest release, but the newest AlphaDIA version here is 1.10.0. A submission with it would show what changed.",
+  "weight": 3
+ },
+ {
+  "kind": "new_release",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": null,
+  "direction": null,
+  "text": "DIA-NN 2.0.2 was released after 1.9.2 (the newest DIA-NN version here) but has no submissions yet. A submission with it would fill a gap in the version history.",
+  "weight": 2
+ },
+ {
+  "kind": "new_release",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": null,
+  "direction": null,
+  "text": "DIA-NN 2.1.0 was released after 1.9.2 (the newest DIA-NN version here) but has no submissions yet. A submission with it would fill a gap in the version history.",
+  "weight": 2
+ },
+ {
+  "kind": "new_release",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": null,
+  "direction": null,
+  "text": "DIA-NN 2.3.2 is the newest release, but the newest DIA-NN version here is 1.9.2. A submission with it would show what changed.",
+  "weight": 3
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": "fragment_mass_tolerance",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the fragment mass tolerance: try a higher value (all AlphaDIA submissions so far use 15 ppm). Few submissions in this module use a higher fragment mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 0.5
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": "fragment_mass_tolerance",
+  "direction": "lower",
+  "text": "Take an existing DIA-NN parameter setup and change only the fragment mass tolerance: try a lower value (all DIA-NN submissions so far use 10 ppm). Few submissions in this module use a lower fragment mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 0.5
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": "precursor_mass_tolerance",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the precursor mass tolerance: try a higher value (all AlphaDIA submissions so far use 10 ppm). Few submissions in this module use a higher precursor mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 1
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": "precursor_mass_tolerance",
+  "direction": "higher",
+  "text": "Take an existing DIA-NN parameter setup and change only the precursor mass tolerance: try a higher value (all DIA-NN submissions so far use 10 ppm). Few submissions in this module use a higher precursor mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 1
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": "enable_match_between_runs",
+  "direction": "on",
+  "text": "Take an existing AlphaDIA parameter setup and submit it with match-between-runs turned on (all AlphaDIA submissions so far have it off).",
+  "weight": 0.5
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": "enable_match_between_runs",
+  "direction": "off",
+  "text": "Take an existing DIA-NN parameter setup and submit it with match-between-runs turned off (all DIA-NN submissions so far have it on).",
+  "weight": 0.5
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "AlphaDIA",
+  "parameter": "allowed_miscleavages",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the allowed missed cleavages: try a higher value (all AlphaDIA submissions so far use 2). Few submissions in this module use a higher allowed missed cleavages, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 0.5
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_Astral",
+  "tool": "DIA-NN",
+  "parameter": "allowed_miscleavages",
+  "direction": "lower",
+  "text": "Take an existing DIA-NN parameter setup and change only the allowed missed cleavages: try a lower value (all DIA-NN submissions so far use 1). Few submissions in this module use a lower allowed missed cleavages, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 0.5
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "DIA-NN",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no DIA-NN submission in this module yet. DIA-NN already has submissions in quant_lfq_DIA_ion_Astral: reusing comparable settings here would allow comparison across instruments.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "MaxQuant",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no MaxQuant submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "FragPipe (DIA-NN quant)",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no FragPipe (DIA-NN quant) submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "FragPipe",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no FragPipe submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "Spectronaut",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no Spectronaut submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "thin_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": null,
+  "direction": null,
+  "text": "AlphaDIA has only one submission here. Another AlphaDIA submission with different settings would show how much it depends on its parameters.",
+  "weight": 2
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "MSAID",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no MSAID submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "missing_tool",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "PEAKS",
+  "parameter": null,
+  "direction": null,
+  "text": "There is no PEAKS submission in this module yet.",
+  "weight": 3
+ },
+ {
+  "kind": "new_version",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": null,
+  "direction": null,
+  "text": "Only one AlphaDIA version (1.10.0) is here. A submission with another version would show how results change between releases.",
+  "weight": 2
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": "fragment_mass_tolerance",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the fragment mass tolerance: try a higher value (all AlphaDIA submissions so far use 15 ppm). Few submissions in this module use a higher fragment mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 1
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": "precursor_mass_tolerance",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the precursor mass tolerance: try a higher value (all AlphaDIA submissions so far use 10 ppm). Few submissions in this module use a higher precursor mass tolerance, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 1
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": "enable_match_between_runs",
+  "direction": "on",
+  "text": "Take an existing AlphaDIA parameter setup and submit it with match-between-runs turned on (all AlphaDIA submissions so far have it off).",
+  "weight": 1
+ },
+ {
+  "kind": "vary_parameter",
+  "module_id": "quant_lfq_DIA_ion_diaPASEF",
+  "tool": "AlphaDIA",
+  "parameter": "allowed_miscleavages",
+  "direction": "higher",
+  "text": "Take an existing AlphaDIA parameter setup and change only the allowed missed cleavages: try a higher value (all AlphaDIA submissions so far use 2). Few submissions in this module use a higher allowed missed cleavages, so this fills a gap in the post-hoc analysis (it needs at least 5 submissions to show a trend).",
+  "weight": 1
+ }
+]

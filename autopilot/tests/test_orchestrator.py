@@ -260,3 +260,39 @@ def test_pr_gate_for_bug_fixes(tmp_path):
     asyncio.run(tools["run_tests"].handler({}))
     msg = pr()["content"][0]["text"]
     assert "may not be changed" in msg and ".github/ci.yml" in msg  # passed the test gate, stopped by the path check
+
+
+def test_fork_push_falls_back_to_compare_link(tmp_path, monkeypatch):
+    import maint_tools
+    from maint_tools import MaintContext, build_tools
+
+    calls = []
+
+    async def fake_run(cmd, timeout, cwd=None, env=None):
+        calls.append(cmd)
+        if cmd[:3] == ["git", "status", "--porcelain"]:
+            return 0, " M setup.nf\n"
+        if cmd[0] == "gh":
+            return 1, "GraphQL: Resource not accessible by personal access token"
+        return 0, ""
+
+    monkeypatch.setattr(maint_tools, "_run", fake_run)
+    token = tmp_path / "token"
+    token.write_text("github_pat_secret")
+    wt = tmp_path / "maintenance" / "wt"
+    wt.mkdir(parents=True)
+    ctx = MaintContext(runner=None, version=None, reason="r", worktree=wt, branch="autopilot/fix-x",
+                       repo_slug="Proteobench/ProteoRunners", token_file=token, base_cfg_path=tmp_path / "c.yaml",
+                       dataset_for_preflight=None, kind="bug", title="x", push_slug="rodvrees/ProteoRunners")
+    tools = {t.name: t for t in build_tools(ctx)}
+
+    # Pretend the tests passed on the current tree: every tree hash is "same".
+    monkeypatch.setattr(maint_tools, "hashlib", type("H", (), {"sha1": staticmethod(lambda b: type("D", (), {"hexdigest": lambda self: "same"})())}))
+    ctx.tested_state = "same"
+    res = asyncio.run(tools["open_pull_request"].handler({"title": "Fix x", "body": "b"}))
+    text = res["content"][0]["text"]
+    push = next(c for c in calls if "push" in c)
+    assert "https://github.com/rodvrees/ProteoRunners.git" in push
+    assert any(c[0] == "gh" and "rodvrees:autopilot/fix-x" in c for c in calls)
+    assert "compare/main...rodvrees:autopilot/fix-x" in text and "secret" not in text
+    assert ctx.pr_url.endswith("?expand=1") and (wt.parent / "PR_BODY.md").exists()

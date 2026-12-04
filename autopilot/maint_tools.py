@@ -47,7 +47,7 @@ class MaintContext:
     reason: str
     worktree: Path
     branch: str
-    repo_slug: str  # e.g. Proteobench/ProteoRunners
+    repo_slug: str  # where the PR goes, e.g. Proteobench/ProteoRunners
     token_file: Path
     base_cfg_path: Path
     dataset_for_preflight: str | None
@@ -58,6 +58,7 @@ class MaintContext:
     kind: str = "version"  # version | bug
     title: str = ""
     tested_state: str | None = None  # tree state on which run_tests last passed
+    push_slug: str | None = None  # where the branch is pushed; a fork such as you/ProteoRunners, or None = repo_slug
 
 
 def _text(obj) -> dict:
@@ -256,20 +257,28 @@ def build_tools(ctx: MaintContext) -> list:
         # The token goes into this one process's arguments only, never into .git/config.
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         auth = ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"]
-        code, out = await _run(["git", *auth, "push", "-u", f"https://github.com/{ctx.repo_slug}.git",
+        push_slug = ctx.push_slug or ctx.repo_slug
+        code, out = await _run(["git", *auth, "push", "-u", f"https://github.com/{push_slug}.git",
                                 f"HEAD:refs/heads/{ctx.branch}"], timeout=300, cwd=ctx.worktree)
         if code != 0:
             return _error(f"push failed:\n{out.replace(token, '***')}")
+        head = ctx.branch if push_slug == ctx.repo_slug else f"{push_slug.split('/')[0]}:{ctx.branch}"
         body = args["body"] + "\n\n---\nOpened by the ProteoBench autopilot PR agent. Please review before merging."
         env = {**_clean_env(), "GH_TOKEN": token}
-        code, out = await _run(["gh", "pr", "create", "--repo", ctx.repo_slug, "--head", ctx.branch,
-                                "--title", args["title"], "--body", body, "--label", "autopilot"],
-                               timeout=120, cwd=ctx.worktree, env=env)
+        base = ["gh", "pr", "create", "--repo", ctx.repo_slug, "--head", head, "--title", args["title"], "--body", body]
+        code, out = await _run([*base, "--label", "autopilot"], timeout=120, cwd=ctx.worktree, env=env)
         if code != 0:  # the label may not exist yet; retry without it
-            code, out = await _run(["gh", "pr", "create", "--repo", ctx.repo_slug, "--head", ctx.branch,
-                                    "--title", args["title"], "--body", body], timeout=120, cwd=ctx.worktree, env=env)
+            code, out = await _run(base, timeout=120, cwd=ctx.worktree, env=env)
         if code != 0:
-            return _error(f"gh pr create failed:\n{out.replace(token, '***')}")
+            # A token scoped to a fork may not be allowed to open PRs on the upstream repo. The branch is
+            # pushed, so a person can open the PR with one click.
+            compare = f"https://github.com/{ctx.repo_slug}/compare/main...{head}?expand=1"
+            ctx.pr_url = compare
+            ctx.new_entry = entry
+            (ctx.worktree.parent / "PR_BODY.md").write_text(f"# {args['title']}\n\n{body}")
+            return _text(f"Branch pushed, but the token may not open the PR ({out.replace(token, '***')[-300:]}). "
+                         f"Open it here: {compare} (title and body saved in PR_BODY.md). Finish with pr_opened and "
+                         "give this link in the report.")
         ctx.pr_url = out.strip().splitlines()[-1]
         ctx.new_entry = entry
         return _text(f"Opened {ctx.pr_url}")

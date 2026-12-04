@@ -49,8 +49,8 @@ DEFAULTS = {
                "fixes_per_job": 2, "threads_per_job": None},
     "fixer": {"enabled": True, "data_roots": [], "data_dir": None, "allow_downloads": False},
     # Optional: offer tool versions the fixer added locally back to ProteoRunners as pull requests.
-    "maintenance": {"open_prs": False, "repo": "Proteobench/ProteoRunners", "github_token_file": None,
-                    "base_branch": "main"},
+    "maintenance": {"open_prs": False, "repo": "Proteobench/ProteoRunners", "push_repo": None,
+                    "github_token_file": None, "base_branch": "main"},
 }
 
 
@@ -257,7 +257,7 @@ class Autopilot:
         ctx = MaintContext(
             runner=task["runner"], version=task["version"], reason=task["reason"], worktree=worktree, branch=branch,
             repo_slug=m["repo"], token_file=Path(m["github_token_file"]), base_cfg_path=merged_cfg,
-            dataset_for_preflight=task["dataset"], kind=kind, title=title,
+            dataset_for_preflight=task["dataset"], kind=kind, title=title, push_slug=m.get("push_repo"),
         )
         self.ledger.update_maintenance(key, status="running")
         lim = self.s["limits"]

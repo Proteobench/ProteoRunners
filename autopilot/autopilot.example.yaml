@@ -52,8 +52,13 @@ fixer:
 maintenance:
   open_prs: false
   # Install nf-test (README of ProteoRunners) so fixes to the Nextflow scripts are tested before a PR.
-  repo: Proteobench/ProteoRunners
+  repo: Proteobench/ProteoRunners      # where PRs go
   base_branch: main
-  # Fine-grained token: this one repository, Contents read/write + Pull requests read/write.
+  # Where branches are pushed. Leave unset to push to `repo` itself; set it to your fork
+  # (e.g. yourname/ProteoRunners) when your token can only write to the fork. If the token
+  # may not open the PR on `repo`, the report gives a one-click link to open it.
+  # push_repo: yourname/ProteoRunners
+  # Fine-grained token with Contents read/write (+ Pull requests read/write if it may open the PR).
+  # For `repo` itself: resource owner = the organization. For a fork: resource owner = you.
   # Readable only by the autopilot user. Agents never see it.
   github_token_file: /etc/proteobench-autopilot/github_token

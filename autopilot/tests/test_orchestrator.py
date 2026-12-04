@@ -1,0 +1,205 @@
+"""The orchestrator's job loop, with the agent, docker run and ProteoBench check faked."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+import agents  # noqa: E402
+import orchestrator  # noqa: E402
+import run_tools  # noqa: E402
+from agents import SessionResult  # noqa: E402
+from mapping import to_job  # noqa: E402
+from test_job_tools import base_cfg  # noqa: E402,F401  (fixture)
+
+REC = {"kind": "vary_parameter", "module_id": "quant_lfq_DDA_ion_QExactive", "tool": "Sage",
+       "parameter": "fragment_mass_tolerance", "direction": "higher", "weight": 1,
+       "text": "Take an existing Sage parameter setup and change only the fragment mass tolerance: try a higher value"}
+
+
+def _autopilot(tmp_path, base_cfg):
+    cfg_path = tmp_path / "runners_config.yaml"
+    cfg_path.write_text(yaml.safe_dump(base_cfg))
+    settings_path = tmp_path / "autopilot.yaml"
+    settings_path.write_text(yaml.safe_dump({"proteorunners_config": str(cfg_path), "proteobench_python": "python3",
+                                             "state_dir": str(tmp_path / "state")}))
+    return orchestrator.Autopilot(orchestrator.load_settings(settings_path))
+
+
+def _script(monkeypatch, steps):
+    """Each step is a function(tools) the fake agent runs in one session."""
+    captured = {}
+
+    def fake_build_server(ctx):
+        captured["tools"] = {t.name: t for t in run_tools.build_tools(ctx)}
+        return run_tools.create_sdk_mcp_server(name="job", tools=list(captured["tools"].values()))
+
+    monkeypatch.setattr(run_tools, "build_server", fake_build_server)
+    calls = iter(steps)
+
+    async def fake_session(prompt, options, transcript):
+        captured.setdefault("prompts", []).append(prompt)
+        step = next(calls)
+        await step(captured["tools"])
+        return SessionResult(session_id="s1", subtype="success", cost_usd=0.1, turns=3, final_text="ok")
+
+    monkeypatch.setattr(agents, "run_session", fake_session)
+    return captured
+
+
+def submit(tol):
+    async def step(tools):
+        r = await tools["submit_config"].handler({"version_id": "latest", "overrides": {"fragment_mass_tolerance_ppm": tol}})
+        assert not r.get("is_error"), r
+    return step
+
+
+def finish(status):
+    async def step(tools):
+        await tools["finish"].handler({"status": status, "report": f"# {status}"})
+    return step
+
+
+def test_retry_then_success(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    captured = _script(monkeypatch, [submit(15), submit(20), finish("success")])
+    runs = iter([{"success": False, "error_msg": "exit code 1"},
+                 {"success": True, "output_dir": str(tmp_path / "r")}])
+    monkeypatch.setattr(ap, "_run_proteorunners", lambda ctx, h: next(runs))
+    checks = []
+
+    def fake_check(ctx, attempt, results_dir):
+        checks.append((attempt, ap._expectations(ctx.spec, ctx.pending["overrides"])))
+        return {"ok": True, "problems": [], "warnings": []}
+
+    monkeypatch.setattr(ap, "_check", fake_check)
+    spec, _ = to_job(REC, {"sage"})
+    status = asyncio.run(ap.run_job(spec.to_dict()))
+
+    assert status == "done_ok"
+    assert checks == [(2, {"fragment_mass_tolerance": 20})]  # only the successful run is checked
+    assert "exit code 1" in captured["prompts"][1] and "No check" in captured["prompts"][1]
+    row = ap.ledger.job(spec.key)
+    assert row["status"] == "done_ok" and row["attempts"] == 2 and abs(row["cost_usd"] - 0.3) < 1e-9
+    assert not ap.ledger.should_run(spec.key, cooldown_days=30)
+
+
+def test_agent_that_never_finishes_is_nudged_once(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+
+    async def idle(tools):
+        return None
+
+    captured = _script(monkeypatch, [idle, idle])
+    spec, _ = to_job(REC, {"sage"})
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "failed"
+    assert "without submit_config, request_fix or finish" in captured["prompts"][1]
+
+
+def test_setup_problem_runs_fixer_first(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    rec = {**REC, "kind": "new_release", "parameter": None, "direction": None, "version": "0.15.0",
+           "text": "Sage 0.15.0 is the newest release, but"}
+    spec, _ = to_job(rec, {"sage"})
+    fixer_calls = []
+
+    async def fake_fixer(spec_, problems):
+        fixer_calls.append([p["kind"] for p in problems])
+        ap.setup.add_version("sage", {"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0"})
+        return {"status": "fixed", "report": "added 0.15.0"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    _script(monkeypatch, [finish("success")])
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "done_ok"
+    assert fixer_calls == [["version"]]
+    assert ap.has_version("sage", "0.15.0")
+
+
+def test_unfixable_setup_blocks_without_run_agent(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    rec = {**REC, "module_id": "quant_lfq_DIA_ion_Astral"}  # HYE_Astral is not configured in the fixture
+    spec, _ = to_job(rec, {"sage"})
+
+    async def fake_fixer(spec_, problems):
+        return {"status": "cannot_fix", "report": "not on the data roots, downloads off"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    captured = _script(monkeypatch, [])
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "blocked"
+    assert "prompts" not in captured  # the run agent never started
+    report = (next((ap.state / "jobs").iterdir()) / "REPORT.md").read_text()
+    assert "HYE_Astral is not configured" in report and "downloads off" in report
+
+
+def test_run_agent_can_request_a_fix_and_continue(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+
+    async def ask(tools):
+        await tools["request_fix"].handler({"kind": "other", "details": "image missing"})
+
+    async def fake_fixer(spec_, problems):
+        assert problems[0]["details"] == "image missing"
+        return {"status": "fixed", "report": "pulled it"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    captured = _script(monkeypatch, [ask, finish("success")])
+    spec, _ = to_job(REC, {"sage"})
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "done_ok"
+    assert "pulled it" in captured["prompts"][1]
+
+
+def test_version_gate_and_overlay(tmp_path, base_cfg):
+    ap = _autopilot(tmp_path, base_cfg)
+    assert not ap.has_version("sage", "0.15.0")
+    ap.setup.add_version("sage", {"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0", "sage_bin": "/app/sage"})
+    assert ap.has_version("sage", "v0.15.0")
+
+
+def test_plan_listing(tmp_path, base_cfg, capsys):
+    ap = _autopilot(tmp_path, base_cfg)
+    recs = json.loads((HERE / "sample_recs.json").read_text())
+    (ap.state / "plan.json").write_text(json.dumps({"recommendations": recs}))
+    specs, skipped = ap.candidate_jobs(ap.plan())
+    # Every runner in the config and the selection is a candidate: the fixer can add a version for it.
+    assert specs and {s["runner"] for s in specs} <= set(ap.s["selection"]["runners"])
+    assert any("no ProteoRunners runner" in why for _, why in skipped)  # Spectronaut and friends
+    ap.s["selection"]["runners"] = ["alphadia"]
+    specs, _ = ap.candidate_jobs(ap.plan())
+    assert specs and {s["runner"] for s in specs} == {"alphadia"}
+
+
+def test_run_fixer_wiring_and_cooldown(tmp_path, base_cfg, monkeypatch):
+    import fixer_tools
+
+    ap = _autopilot(tmp_path, base_cfg)
+    ap.s["fixer"]["data_roots"] = [str(tmp_path)]
+    seen = {}
+
+    def fake_build_server(ctx):
+        seen["ctx"] = ctx
+        seen["tools"] = {t.name: t for t in fixer_tools.build_tools(ctx)}
+        return fixer_tools.create_sdk_mcp_server(name="fix", tools=list(seen["tools"].values()))
+
+    monkeypatch.setattr(fixer_tools, "build_server", fake_build_server)
+    calls = []
+
+    async def fake_session(prompt, options, transcript):
+        calls.append(options.allowed_tools)
+        await seen["tools"]["finish"].handler({"status": "cannot_fix", "report": "no such image"})
+        return SessionResult(session_id="f", subtype="success", cost_usd=0.05, turns=2, final_text="")
+
+    monkeypatch.setattr(agents, "run_session", fake_session)
+    spec, _ = to_job(REC, {"sage"})
+    problems = [{"kind": "version", "runner": "sage", "dataset": spec.dataset, "version": "9.9", "details": "x"}]
+    out = asyncio.run(ap.run_fixer(spec.to_dict(), problems))
+    assert out["status"] == "cannot_fix"
+    assert "mcp__fix__*" in calls[0] and not any(t.startswith(("Bash", "Edit")) for t in calls[0])
+    assert seen["ctx"].data_roots == [tmp_path] and seen["ctx"].allow_downloads is False
+
+    again = asyncio.run(ap.run_fixer(spec.to_dict(), problems))  # within cooldown: no second agent session
+    assert len(calls) == 1 and "Tried before" in again["report"]

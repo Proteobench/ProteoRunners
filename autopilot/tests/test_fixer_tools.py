@@ -1,0 +1,119 @@
+"""The fixer agent's tools on a fake data root in the original ProteoBench archive layout."""
+
+import asyncio
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from fixer_tools import FixContext, build_tools  # noqa: E402
+from jobconfig import dataset_problem, merged_versions  # noqa: E402
+from overlay import LocalSetup  # noqa: E402
+
+RUNNERS_ROOT = HERE.parent.parent
+RAWS = ["LFQ_Astral_DIA_15min_50ng_Condition_A_REP1", "LFQ_Astral_DIA_15min_50ng_Condition_B_REP1"]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    import config_validator
+
+    import runners.base
+
+    monkeypatch.setattr(config_validator, "_docker_image_present", lambda image: True)
+    monkeypatch.setattr(runners.base, "docker_image_present", lambda image: True)
+    root = tmp_path / "thestral"
+    ds = root / "ProteoBench" / "DIA_Astral"
+    (ds / "raws" / "DIA").mkdir(parents=True)
+    for r in RAWS:
+        (ds / "raws" / "DIA" / f"{r}.raw").write_bytes(b"x" * 10)
+    (ds / "fasta").mkdir()
+    with zipfile.ZipFile(ds / "fasta" / "ProteoBenchFASTA_HYE.zip", "w") as z:
+        z.writestr("ProteoBenchFASTA_MixedSpecies_HYE.fasta", ">sp|P1|A_HUMAN\nPEPTIDEK\n")
+    cfg = yaml.safe_load((RUNNERS_ROOT / "config.template.yaml").read_text())
+    cfg["datasets"] = {}
+    for t in cfg["tools"].values():
+        t["datasets"] = []
+    setup = LocalSetup(tmp_path / "state" / "local_setup.yaml")
+    ctx = FixContext(problems=[{"kind": "dataset", "details": "dataset HYE_Astral is not configured"}],
+                     runner="alphadia", dataset="HYE_Astral", base_cfg=cfg, setup=setup, data_roots=[root],
+                     data_dir=tmp_path / "state" / "data", allow_downloads=False, workdir=tmp_path)
+    ctx.data_dir.mkdir(parents=True)
+    tools = {t.name: t for t in build_tools(ctx)}
+    return ctx, tools, ds
+
+
+def call(tools, name, args=None):
+    res = asyncio.run(tools[name].handler(args or {}))
+    text = res["content"][0]["text"]
+    return res.get("is_error", False), (json.loads(text) if text.startswith(("{", "[")) else text)
+
+
+def test_find_prepare_register_dataset(env):
+    ctx, tools, ds = env
+    err, task = call(tools, "get_task")
+    assert not err and task["catalog_entry"]["instrument"] == "Astral" and task["downloads_allowed"] is False
+
+    err, scan = call(tools, "scan_data_roots", {})
+    assert not err
+    assert scan["ms_folders"][0]["path"] == str(ds / "raws" / "DIA") and scan["ms_folders"][0]["files"] == 2
+    assert scan["fasta_files"] == [str(ds / "fasta" / "ProteoBenchFASTA_HYE.zip")]
+
+    err, prepared = call(tools, "prepare_fasta", {"source": scan["fasta_files"][0]})
+    assert not err
+    fasta = prepared["fasta_files"][0]
+    assert fasta.startswith(str(ctx.data_dir)) and Path(fasta).read_text().startswith(">")
+
+    err, reg = call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": fasta})
+    assert not err and reg["ms_files"] == 2 and reg["registered"]["acquisition"] == "DIA"
+    assert dataset_problem(ctx.base_cfg, ctx.setup.load(), "HYE_Astral") is None
+
+
+def test_paths_outside_roots_are_refused(env, tmp_path):
+    _, tools, _ = env
+    outside = tmp_path / "elsewhere.fasta"
+    outside.write_text(">x\nPEPTIDE\n")
+    assert call(tools, "prepare_fasta", {"source": str(outside)})[0]
+    assert call(tools, "list_dir", {"path": "/etc"})[0]
+    assert call(tools, "register_dataset", {"path": "/etc", "fasta": str(outside)})[0]
+
+
+def test_register_rejects_non_fasta_and_empty_folder(env):
+    ctx, tools, ds = env
+    bogus = ctx.data_dir / "not_a.fasta"
+    bogus.write_text("hello")
+    assert call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": str(bogus)})[0]
+    empty = ctx.data_dir / "empty"
+    empty.mkdir()
+    good = ctx.data_dir / "good.fasta"
+    good.write_text(">x\nPEPTIDE\n")
+    assert call(tools, "register_dataset", {"path": str(empty), "fasta": str(good)})[0]
+
+
+def test_downloads_respect_setting(env):
+    _, tools, _ = env
+    err, msg = call(tools, "download_dataset")
+    assert err and "switched off" in msg
+
+
+def test_register_version_after_dataset(env):
+    ctx, tools, ds = env
+    entry = 'id: "2.7.0"\nimage: mannlabs/alphadia:2.7.0'
+    err, msg = call(tools, "register_version", {"version_entry_yaml": entry})
+    assert err and "fix the dataset first" in msg
+
+    _, prepared = call(tools, "prepare_fasta", {"source": str(ds / "fasta" / "ProteoBenchFASTA_HYE.zip")})
+    call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": prepared["fasta_files"][0]})
+    err, out = call(tools, "register_version", {"version_entry_yaml": entry})
+    assert not err, out
+    assert "mannlabs/alphadia:2.7.0" in out["command"]
+    ids = [str(v["id"]) for v in merged_versions(ctx.base_cfg, ctx.setup.load(), "alphadia")]
+    assert "2.7.0" in ids
+
+    assert call(tools, "register_version", {"version_entry_yaml": 'id: "x"\nimage: evil/alphadia:1'})[0]
+    assert call(tools, "pull_image", {"image": "evil/alphadia:1"})[0]

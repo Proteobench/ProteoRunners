@@ -23,7 +23,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from mapping import UPLOAD_FILES, parse_tolerance_ppm  # noqa: E402  (stdlib-only module)
 
 N_BASELINES = 3
-METRIC_COLS = ("median_abs_epsilon_global", "nr_feature")
+# Headline metrics per module family, and which direction is worse (for the plausibility warning).
+METRICS = {
+    "quant": (("nr_feature", "lower"), ("median_abs_epsilon_global", "higher")),
+    "entrapment": (("nr_id_features", "lower"), ("combined_FDP", "higher"), ("paired_FDP", "higher"),
+                   ("lower_bound_FDP", "higher")),
+}
+METRIC_COLS = tuple(sorted({c for family in METRICS.values() for c, _ in family}))
+
+
+def _family(module_id: str) -> str:
+    return "entrapment" if module_id.startswith("entrapment_") else "quant"
 
 
 def _jsonable(v):
@@ -198,14 +208,16 @@ def cmd_check(args) -> None:
         dps = flat if isinstance(flat, pd.DataFrame) else dps
     row = dps[dps["old_new"] == "new"].iloc[0] if "old_new" in dps else dps.iloc[-1]
     report["datapoint"] = {
-        k: _jsonable(row.get(k)) for k in ("id", "intermediate_hash", "software_version", *METRIC_COLS) if k in row
+        k: _jsonable(row.get(k))
+        for k in ("id", "intermediate_hash", "software_version", "reported_fdr_parsed_from_input", *METRIC_COLS)
+        if k in row
     }
 
     # 3. Plausibility against earlier submissions of the same tool in this module.
     is_old = dps["old_new"] == "old" if "old_new" in dps else dps.index != dps.index[-1]
     old = dps[is_old & (dps["software_name"] == parsed.get("software_name"))]
     cmp = {"same_tool_submissions": int(len(old))}
-    for col, worse_if in (("nr_feature", "lower"), ("median_abs_epsilon_global", "higher")):
+    for col, worse_if in METRICS[_family(args.module)]:
         if col in old and col in row and pd.notna(row[col]):
             ref = pd.to_numeric(old[col], errors="coerce").median()
             if pd.notna(ref) and ref:
@@ -216,6 +228,14 @@ def cmd_check(args) -> None:
                         f"{col} is {ratio:.2f}x the median of earlier {parsed.get('software_name')} runs here; "
                         "check that the job ran on the right files with sensible settings"
                     )
+    if _family(args.module) == "entrapment":
+        reported = pd.to_numeric(pd.Series([row.get("reported_fdr_parsed_from_input")]), errors="coerce").iloc[0]
+        fdp = pd.to_numeric(pd.Series([row.get("combined_FDP")]), errors="coerce").iloc[0]
+        if pd.notna(reported) and pd.notna(fdp) and reported > 0 and fdp > 2 * reported:
+            report["warnings"].append(
+                f"combined FDP {fdp:.3f} is more than twice the reported FDR {reported:.3f}: the tool's FDR "
+                "control looks optimistic on this run (a finding worth reporting, not necessarily a mistake)"
+            )
     report["comparison"] = cmp
     report["ok"] = not report["problems"]
     _write(args.out, report)

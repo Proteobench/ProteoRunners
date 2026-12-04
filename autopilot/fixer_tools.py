@@ -258,10 +258,13 @@ def build_tools(ctx: FixContext) -> list:
         with open(fasta, "rb") as f:
             if not f.read(1) == b">":
                 return _error(f"{fasta.name} does not start with '>', so it is not a FASTA")
-        n_ms = sum(1 for p in path.iterdir() if p.suffix.lower() in MS_SUFFIXES or (p.is_dir() and p.suffix.lower() == ".d"))
-        if n_ms == 0:
-            return _error(f"no MS files directly inside {path}")
         cat = catalog().get(ctx.dataset) or {}
+        fmt = (args.get("format") or cat.get("format") or "raw").lower()
+        suffix = {"raw": ".raw", "mzml": ".mzml", "d": ".d", "mgf": ".mgf", "wiff": ".wiff"}.get(fmt, "." + fmt)
+        # Count what a job will actually use: only files of the dataset's format (see BaseRunner.get_input_files).
+        n_ms = sum(1 for p in path.iterdir() if p.suffix.lower() == suffix)
+        if n_ms == 0:
+            return _error(f"no {suffix} files directly inside {path} (format {fmt})")
         entry = {
             "path": str(path),
             "fasta": str(fasta),

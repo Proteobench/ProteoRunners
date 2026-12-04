@@ -117,3 +117,12 @@ def test_register_version_after_dataset(env):
 
     assert call(tools, "register_version", {"version_entry_yaml": 'id: "x"\nimage: evil/alphadia:1'})[0]
     assert call(tools, "pull_image", {"image": "evil/alphadia:1"})[0]
+
+
+def test_register_counts_only_files_of_the_format(env):
+    ctx, tools, ds = env
+    for r in RAWS:
+        (ds / "raws" / "DIA" / f"{r}_uncalibrated.mzML").write_text("<mzML/>")
+    _, prepared = call(tools, "prepare_fasta", {"source": str(ds / "fasta" / "ProteoBenchFASTA_HYE.zip")})
+    err, reg = call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": prepared["fasta_files"][0]})
+    assert not err and reg["ms_files"] == 2  # the .raw files; the mzML next to them are not used

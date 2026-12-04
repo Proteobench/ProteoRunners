@@ -105,7 +105,7 @@ async def run_session(prompt: str, options: ClaudeAgentOptions, transcript: Path
     """One query(); every assistant text and tool call is appended to transcript (JSONL) for audit."""
     result: ResultMessage | None = None
     last_text = ""
-    with transcript.open("a") as log:
+    with transcript.open("a", buffering=1) as log:  # line-buffered, so tail -f shows progress live
         log.write(json.dumps({"t": time.time(), "role": "user", "text": prompt}) + "\n")
         async for msg in query(prompt=prompt, options=options):
             if isinstance(msg, AssistantMessage):

@@ -103,7 +103,9 @@ def catalog() -> dict:
 
 
 def build_tools(ctx: FixContext) -> list:
-    allowed_roots = [r.resolve() for r in ctx.data_roots] + [ctx.data_dir.resolve()]
+    # os.path.abspath, not Path.resolve(): resolving touches the filesystem, and a stalled network
+    # mount would hang the orchestrator here before any agent starts.
+    allowed_roots = [Path(os.path.abspath(r)) for r in ctx.data_roots] + [Path(os.path.abspath(ctx.data_dir))]
 
     def _inside(p: str | Path) -> Path | None:
         path = Path(p).expanduser().resolve()
@@ -139,7 +141,7 @@ def build_tools(ctx: FixContext) -> list:
         def walk():
             ms_dirs, fastas, archives = [], [], []
             for root in ctx.data_roots:
-                root = root.resolve()
+                root = Path(os.path.abspath(root))
                 base_depth = len(root.parts)
                 for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
                     here = Path(dirpath)

@@ -9,6 +9,7 @@ sweep section is needed and MaxQuant works the same as every other tool.
 from __future__ import annotations
 
 import copy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,7 +59,15 @@ def dataset_problem(base_cfg: dict, overlay: dict, dataset: str) -> str | None:
     if not entry:
         return f"dataset {dataset} is not configured"
     path, fasta = Path(str(entry.get("path", ""))), Path(str(entry.get("fasta", "")))
-    if "CHANGE_ME" in str(path) or not path.is_dir() or not any(path.iterdir()):
+    if "CHANGE_ME" in str(path):
+        return f"dataset {dataset}: path is still CHANGE_ME"
+    try:  # in a child process: a stalled network mount must not hang the caller
+        probe = subprocess.run(["sh", "-c", 'test -d "$1" && test -n "$(ls -A "$1" | head -1)"', "_", str(path)],
+                               capture_output=True, timeout=20)
+        ok = probe.returncode == 0
+    except subprocess.TimeoutExpired:
+        return f"dataset {dataset}: folder {path} does not respond (network mount dropped?)"
+    if not ok:
         return f"dataset {dataset}: folder {path} is missing or empty"
     if "CHANGE_ME" in str(fasta) or not fasta.is_file():
         return f"dataset {dataset}: FASTA {fasta} is missing"

@@ -51,8 +51,9 @@ class Ledger:
         row = self.job(key)
         if row is None:
             return True
-        if row["status"] in {"running"}:
-            return False
+        if row["status"] == "running":
+            # A job whose process crashed or was killed stays 'running'; treat it as stale after a day.
+            return time.time() - row["updated"] > 86400
         return time.time() - row["updated"] > cooldown_days * 86400
 
     def upsert_job(self, key: str, spec: dict, status: str, **fields) -> None:

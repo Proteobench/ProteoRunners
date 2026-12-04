@@ -69,6 +69,15 @@ def load_settings(path: Path) -> dict:
     return s
 
 
+def reachable(path: Path, timeout: int = 20) -> bool:
+    """Whether a folder answers within `timeout` seconds. Probed in a child process, so a stalled
+    network mount (sshfs, NFS) can only hang that child, never the orchestrator."""
+    try:
+        return subprocess.run(["ls", "-d", str(path)], capture_output=True, timeout=timeout).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def problem_key(problems: list[dict]) -> str:
     ident = sorted((p.get("kind"), p.get("runner"), p.get("dataset"), p.get("version")) for p in problems)
     return hashlib.sha1(json.dumps(ident).encode()).hexdigest()[:12]
@@ -168,12 +177,19 @@ class Autopilot:
         if self.budget_left() <= 0:
             return {"status": "cannot_fix", "report": "Daily budget used up."}
 
+        roots = [Path(r).expanduser() for r in f.get("data_roots") or []]
+        dead = [str(r) for r in roots if not reachable(r)]
+        if dead:
+            self.log(f"fixer: data root(s) not responding: {', '.join(dead)}")
+            return {"status": "cannot_fix",
+                    "report": f"Data root(s) not responding within 20 s: {', '.join(dead)}. If this is a network "
+                              "mount (sshfs), it has probably dropped; remount it and run the job again."}
         workdir = self.state / "fixes" / f"{dt.datetime.now():%Y-%m-%d_%H%M}_{key}"
         workdir.mkdir(parents=True, exist_ok=True)
         data_dir = Path(f["data_dir"]).expanduser() if f.get("data_dir") else self.state / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         ctx = FixContext(problems=problems, runner=spec["runner"], dataset=spec["dataset"], base_cfg=self.base_cfg,
-                         setup=self.setup, data_roots=[Path(r).expanduser() for r in f.get("data_roots") or []],
+                         setup=self.setup, data_roots=roots,
                          data_dir=data_dir, allow_downloads=bool(f.get("allow_downloads")), workdir=workdir)
         self.log(f"fixer: {'; '.join(p['details'] for p in problems)}")
         lim = self.s["limits"]

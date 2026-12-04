@@ -203,3 +203,17 @@ def test_run_fixer_wiring_and_cooldown(tmp_path, base_cfg, monkeypatch):
 
     again = asyncio.run(ap.run_fixer(spec.to_dict(), problems))  # within cooldown: no second agent session
     assert len(calls) == 1 and "Tried before" in again["report"]
+
+
+def test_unreachable_data_root_stops_before_agent(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    ap.s["fixer"]["data_roots"] = [str(tmp_path / "not_mounted")]
+
+    async def must_not_run(*a, **k):
+        raise AssertionError("no agent session when a data root is down")
+
+    monkeypatch.setattr(agents, "run_session", must_not_run)
+    spec, _ = to_job(REC, {"sage"})
+    out = asyncio.run(ap.run_fixer(spec.to_dict(), [{"kind": "dataset", "details": "x"}]))
+    assert out["status"] == "cannot_fix" and "not responding" in out["report"]
+    assert ap.ledger.fix(orchestrator.problem_key([{"kind": "dataset"}])) is None  # not cooled down

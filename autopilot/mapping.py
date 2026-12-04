@@ -91,6 +91,12 @@ RANGE_PARAMS = {
 
 DIRECTIONS = {"higher", "lower", "on", "off", "different"}
 
+# ProteoRunners' enzyme names (runners/base.py ENZYME_MAP). Kept here because this module
+# must import without ProteoRunners (pb_helper.py runs in the ProteoBench environment).
+RUNNER_ENZYMES = ("trypsin", "trypsin/p", "lysc", "gluc", "chymotrypsin", "aspn", "argc", "non-specific", "no-cleave")
+_ENZYME_ALIASES = {"lys-c": "lysc", "glu-c": "gluc", "asp-n": "aspn", "arg-c": "argc", "unspecific": "non-specific",
+                   "nonspecific": "non-specific", "unspecific cleavage": "non-specific", "no cleavage": "no-cleave"}
+
 _VERSION_PATTERNS = [
     # "{tool} {v} was released after ..." / "{tool} {v} is the newest release ..." /
     # "{tool} {v} has submissions in ..." (see _tool_recs in proteobench/recommend/__init__.py)
@@ -199,7 +205,14 @@ def baseline_search_params(datapoint_params: dict) -> tuple[dict, list[str]]:
             b = _as_bool(value)
             if b is not None:
                 out[sp_key] = b
-        elif sp_key in {"variable_mods", "fixed_mods", "enzyme"}:
+        elif sp_key == "enzyme":
+            name = str(value).strip().lower()
+            name = _ENZYME_ALIASES.get(name, name)
+            if name in RUNNER_ENZYMES:
+                out[sp_key] = name
+            else:
+                notes.append(f"enzyme={value!r} is not one of ProteoRunners' enzymes {RUNNER_ENZYMES}; pick the closest.")
+        elif sp_key in {"variable_mods", "fixed_mods"}:
             # Free text in tool-specific spelling: the agent maps it to ProteoRunners' vocabulary.
             notes.append(f"{pb_key}={value!r} needs translating to ProteoRunners' vocabulary by hand.")
         elif sp_key == "normalize":

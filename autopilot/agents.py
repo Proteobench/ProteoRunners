@@ -4,7 +4,11 @@ Run agent: no shell, no file writes, no web. Its only effects go through the `jo
 tools (run_tools.py). Reads inside its own job folder need no approval; anything
 else that would prompt is denied (permission_mode="dontAsk").
 
-Maintenance agent: may edit files inside its git worktree and fetch a few release
+Fixer agent: repairs local setup (datasets, tool versions, images) when a job is blocked.
+No shell and no file writes of its own; everything goes through the `fix` tools
+(fixer_tools.py), plus WebFetch on a few registry sites to find image tags.
+
+Contribution agent (optional, maintenance.open_prs): may edit files inside its git worktree and fetch a few release
 pages; Docker, git push and GitHub go through the `maint` tools (maint_tools.py).
 """
 
@@ -53,6 +57,30 @@ def run_agent_options(job_dir: Path, server, model: str, max_turns: int, budget:
     )
 
 
+_REGISTRY_FETCH = [
+    "WebFetch(domain:github.com)",
+    "WebFetch(domain:hub.docker.com)",
+    "WebFetch(domain:quay.io)",
+    "WebFetch(domain:pypi.org)",
+]
+
+
+def fix_agent_options(workdir: Path, server, model: str, max_turns: int, budget: float):
+    return ClaudeAgentOptions(
+        system_prompt=(PROMPTS / "fix_setup.md").read_text(),
+        model=model,
+        cwd=str(workdir),
+        mcp_servers={"fix": server},
+        allowed_tools=["mcp__fix__*", *_REGISTRY_FETCH],
+        disallowed_tools=[*_NO_SHELL_NO_WEB, "Write", "Edit"],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        max_turns=max_turns,
+        max_budget_usd=budget,
+        env=_SESSION_ENV,
+    )
+
+
 def maint_agent_options(worktree: Path, server, model: str, max_turns: int, budget: float):
     return ClaudeAgentOptions(
         system_prompt=(PROMPTS / "maintain_runners.md").read_text(),
@@ -62,10 +90,7 @@ def maint_agent_options(worktree: Path, server, model: str, max_turns: int, budg
         allowed_tools=[
             "mcp__maint__*",
             "Edit(/**)",  # writes inside the worktree only ('/' = relative to cwd)
-            "WebFetch(domain:github.com)",
-            "WebFetch(domain:hub.docker.com)",
-            "WebFetch(domain:quay.io)",
-            "WebFetch(domain:pypi.org)",
+            *_REGISTRY_FETCH,
         ],
         disallowed_tools=_NO_SHELL_NO_WEB,
         permission_mode="dontAsk",

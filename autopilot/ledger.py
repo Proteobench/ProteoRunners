@@ -22,10 +22,14 @@ CREATE TABLE IF NOT EXISTS maintenance (
     status TEXT, pr_url TEXT, summary TEXT, cost_usd REAL DEFAULT 0, created REAL, updated REAL
 );
 CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, usd REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS fixes (
+    key TEXT PRIMARY KEY, job_key TEXT, problems TEXT, status TEXT, report TEXT,
+    cost_usd REAL DEFAULT 0, created REAL, updated REAL
+);
 """
 
 # A job in one of these states is not picked again until the cooldown has passed.
-SETTLED = {"done_ok", "done_flagged", "failed", "not_runnable"}
+SETTLED = {"done_ok", "done_flagged", "failed", "not_runnable", "blocked"}
 
 
 class Ledger:
@@ -34,6 +38,10 @@ class Ledger:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        try:  # ledgers created before the fixer existed
+            self.db.execute("ALTER TABLE maintenance ADD COLUMN dataset TEXT")
+        except sqlite3.OperationalError:
+            pass
 
     # -- jobs
     def job(self, key: str):
@@ -45,8 +53,6 @@ class Ledger:
             return True
         if row["status"] in {"running"}:
             return False
-        if row["status"] == "blocked_version":
-            return True  # the orchestrator rechecks whether the version exists now
         return time.time() - row["updated"] > cooldown_days * 86400
 
     def upsert_job(self, key: str, spec: dict, status: str, **fields) -> None:
@@ -70,15 +76,16 @@ class Ledger:
     def maintenance(self, key: str):
         return self.db.execute("SELECT * FROM maintenance WHERE key=?", (key,)).fetchone()
 
-    def request_version(self, runner: str, version: str, reason: str) -> bool:
-        """Queue a 'add this version to ProteoRunners' task. False if it already exists."""
+    def request_version(self, runner: str, version: str, reason: str, dataset: str | None = None) -> bool:
+        """Queue an 'add this version to ProteoRunners' PR task. False if it already exists."""
         key = f"{runner}:{version}"
         if self.maintenance(key):
             return False
         now = time.time()
         self.db.execute(
-            "INSERT INTO maintenance (key, runner, version, reason, status, created, updated) VALUES (?,?,?,?,?,?,?)",
-            (key, runner, version, reason, "queued", now, now),
+            "INSERT INTO maintenance (key, runner, version, reason, dataset, status, created, updated) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (key, runner, version, reason, dataset, "queued", now, now),
         )
         self.db.commit()
         return True
@@ -90,6 +97,20 @@ class Ledger:
         fields["updated"] = time.time()
         sets = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE maintenance SET {sets} WHERE key=?", (*fields.values(), key))
+        self.db.commit()
+
+    # -- fixes
+    def fix(self, key: str):
+        return self.db.execute("SELECT * FROM fixes WHERE key=?", (key,)).fetchone()
+
+    def record_fix(self, key: str, job_key: str, problems: list, status: str, report: str, cost: float) -> None:
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO fixes (key, job_key, problems, status, report, cost_usd, created, updated) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET job_key=excluded.job_key, "
+            "status=excluded.status, report=excluded.report, cost_usd=cost_usd+excluded.cost_usd, updated=excluded.updated",
+            (key, job_key, json.dumps(problems), status, report, cost or 0, now, now),
+        )
         self.db.commit()
 
     # -- money

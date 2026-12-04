@@ -17,7 +17,8 @@ proteobench_python: /srv/proteobench/venvs/proteobench/bin/python
 state_dir: /srv/proteobench/autopilot
 
 model_run: claude-sonnet-5-5          # run agent: config choices and failure diagnosis
-model_maintenance: claude-opus-5-5    # maintenance agent: repo edits and PRs
+model_fix: claude-sonnet-5-5          # fixer agent: finds datasets, adds tool versions locally
+model_maintenance: claude-opus-5-5    # optional PR agent (maintenance.open_prs)
 plan_max_age_hours: 20
 
 selection:
@@ -33,19 +34,24 @@ limits:
   agent_max_turns: 60                  # per agent session
   agent_budget_usd: 3.0                # per job or maintenance task, all sessions together
   daily_budget_usd: 25.0               # hard stop for the day
-  cooldown_days: 30                    # before the same suggestion is tried again
+  cooldown_days: 30                    # before the same suggestion (or a failed fix) is tried again
+  fixes_per_job: 2                     # fixer calls per job
 
-maintenance:
+# The fixer agent repairs local setup when a job is blocked: finds the dataset on the data
+# roots (or downloads it), prepares the FASTA, pulls the image or adds the tool version.
+# Its changes go to <state_dir>/local_setup.yaml; your ProteoRunners config.yaml is never edited.
+fixer:
   enabled: true
+  data_roots:                          # where to look for ProteoBench data (searched, never written)
+    - /mnt/thestral
+  data_dir: /srv/proteobench/autopilot/data   # writable: prepared FASTAs, downloads
+  allow_downloads: true                # download from the ProteoBench server when not on the data roots
+
+# Optional: offer tool versions the fixer added locally back to ProteoRunners as pull requests.
+maintenance:
+  open_prs: false
   repo: Proteobench/ProteoRunners
   base_branch: main
   # Fine-grained token: this one repository, Contents read/write + Pull requests read/write.
   # Readable only by the autopilot user. Agents never see it.
   github_token_file: /etc/proteobench-autopilot/github_token
-  # A dataset on disk per runner, used to preflight a new version entry.
-  preflight_dataset:
-    diann: HYE_Astral
-    alphadia: HYE_Astral
-    sage: HYE_DDA_Orbitrap
-    maxquant: HYE_DDA_Orbitrap
-    fragpipe: HYE_DDA_Orbitrap

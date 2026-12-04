@@ -26,18 +26,11 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 
 SERVER = "maint"
 
-# Image repositories each runner may use (prefix match on the image reference without tag).
-IMAGE_ALLOWLIST = {
-    "diann": ("diann", "biocontainers/diann", "ghcr.io/bigbio/diann"),
-    "alphadia": ("mannlabs/alphadia",),
-    "sage": ("ghcr.io/lazear/sage",),
-    "maxquant": ("quay.io/medbioinf/maxquant",),
-    "fragpipe": ("fcyucn/fragpipe",),
-    "metamorpheus": ("smithchemwisc/metamorpheus",),
-}
+from fixer_tools import IMAGE_ALLOWLIST  # noqa: E402  (one allowlist for both agents)
+from fixer_tools import image_allowed as _image_allowed  # noqa: E402
+
 PR_PATH_ALLOWLIST = ("config.template.yaml", "README.md", "setup.nf", "runners/", "nextflow/", "tests/python/",
                      "tests/fixtures/")
-_IMAGE_RE =re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$")
 
 
 @dataclass
@@ -77,13 +70,6 @@ async def _run(cmd: list[str], timeout: int, cwd: Path | None = None, env: dict 
         return 124, f"timed out after {timeout}s"
     text = out.decode(errors="replace")
     return proc.returncode, text[-6000:]
-
-
-def _image_allowed(runner: str, image: str) -> bool:
-    if not _IMAGE_RE.match(image):
-        return False
-    repo = image.rsplit(":", 1)[0] if ":" in image.split("/")[-1] else image
-    return repo in IMAGE_ALLOWLIST.get(runner, ())
 
 
 def _clean_env() -> dict:
@@ -164,7 +150,7 @@ def build_tools(ctx: MaintContext) -> list:
         if not dataset:
             return _error("no dataset configured for preflight; ask the operator to set maintenance.preflight_dataset")
         with tempfile.TemporaryDirectory() as tmp:
-            cfg, errors = build_job_config(base, {ctx.runner: [entry]}, ctx.runner, dataset, str(entry["id"]),
+            cfg, errors = build_job_config(base, {"versions": {ctx.runner: [entry]}}, ctx.runner, dataset, str(entry["id"]),
                                            {}, None, Path(tmp) / "results")
             if not errors:
                 path = Path(tmp) / "config.yaml"

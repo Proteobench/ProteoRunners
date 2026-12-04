@@ -80,6 +80,17 @@ def reachable(path: Path, timeout: int = 20) -> bool:
         return False
 
 
+def pr_branch(kind: str, key: str, title: str = "", runner: str | None = None, version: str | None = None) -> str:
+    """Branch name for a PR task. Prefixed 'autopilot-pr/' rather than 'autopilot/': git can't create
+    'autopilot/x' while a branch named 'autopilot' exists, and that is where this code usually lives."""
+    import re
+
+    if kind == "bug":
+        slug = re.sub(r"[^a-z0-9]+", "-", (title or "bug").lower()).strip("-")[:40].rstrip("-")
+        return f"autopilot-pr/fix-{slug}-{key[4:10]}"
+    return f"autopilot-pr/add-{runner}-{version}".replace(" ", "-")
+
+
 def problem_key(problems: list[dict]) -> str:
     ident = sorted((p.get("kind"), p.get("runner"), p.get("dataset"), p.get("version")) for p in problems)
     return hashlib.sha1(json.dumps(ident).encode()).hexdigest()[:12]
@@ -226,8 +237,6 @@ class Autopilot:
 
     # ------------------------------------------------------------------ optional PRs
     async def run_maintenance(self, task) -> None:
-        import re as _re
-
         from agents import maint_agent_options, run_session
         from maint_tools import MaintContext, build_server
 
@@ -235,20 +244,25 @@ class Autopilot:
         key, kind = task["key"], (task["kind"] or "version")
         if kind == "bug":
             title = task["title"] or "ProteoRunners bug"
-            slug = _re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40]
-            branch = f"autopilot/fix-{slug}-{key[4:10]}"
             label = f"fix: {title}"
         else:
             title = f"Add {task['runner']} {task['version']}"
-            branch = f"autopilot/add-{task['runner']}-{task['version']}".replace(" ", "-")
             label = title
+        branch = pr_branch(kind, key, title, task["runner"], task["version"])
         workdir = self.state / "maintenance" / f"{dt.date.today()}_{branch.split('/')[-1]}"
         worktree = workdir / "ProteoRunners"
         workdir.mkdir(parents=True, exist_ok=True)
         self.log(f"PR agent: {label} (worktree {worktree})")
-        subprocess.run(["git", "-C", str(RUNNERS_ROOT), "fetch", "origin", m["base_branch"]], check=True)
-        subprocess.run(["git", "-C", str(RUNNERS_ROOT), "worktree", "add", "-B", branch, str(worktree),
-                        f"origin/{m['base_branch']}"], check=True)
+        for cmd in (["git", "-C", str(RUNNERS_ROOT), "fetch", "origin", m["base_branch"]],
+                    ["git", "-C", str(RUNNERS_ROOT), "worktree", "prune"],
+                    ["git", "-C", str(RUNNERS_ROOT), "worktree", "add", "--force", "-B", branch, str(worktree),
+                     f"origin/{m['base_branch']}"]):
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode != 0:
+                msg = f"`{' '.join(cmd[3:])}` failed: {(p.stderr or p.stdout).strip()[-500:]}"
+                self.log(f"PR agent {key}: could not prepare the worktree: {msg}")
+                self.ledger.update_maintenance(key, status="queued", summary=msg)
+                return
         # The config for preflight: yours, plus what the fixer added locally.
         merged_cfg = workdir / "config_for_preflight.yaml"
         cfg = json.loads(json.dumps(self.base_cfg))

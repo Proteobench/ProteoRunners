@@ -296,3 +296,19 @@ def test_fork_push_falls_back_to_compare_link(tmp_path, monkeypatch):
     assert any(c[0] == "gh" and "rodvrees:autopilot/fix-x" in c for c in calls)
     assert "compare/main...rodvrees:autopilot/fix-x" in text and "secret" not in text
     assert ctx.pr_url.endswith("?expand=1") and (wt.parent / "PR_BODY.md").exists()
+
+
+def test_pr_branch_does_not_clash_with_an_autopilot_branch(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    run = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True)  # noqa: E731
+    run("init", "-q", "-b", "main")
+    (repo / "f").write_text("x")
+    run("add", "-A")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i")
+    run("branch", "autopilot")
+    b = orchestrator.pr_branch("bug", "bug:fd7fe1abcd", "setup.nf ignores --download_datasets when no tool is set up")
+    assert not b.startswith("autopilot/") and "--" not in b
+    assert run("worktree", "add", "-b", b, str(tmp_path / "wt"), "main").returncode == 0

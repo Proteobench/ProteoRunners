@@ -39,7 +39,7 @@ def test_commercial_tools_are_skipped():
 def test_disabled_runner_is_skipped():
     rec = next(r for r in RECS if r["tool"] == "DIA-NN")
     spec, why = to_job(rec, {"sage"})
-    assert spec is None and "not enabled" in why
+    assert spec is None and "selection.runners" in why
 
 
 @pytest.mark.parametrize(

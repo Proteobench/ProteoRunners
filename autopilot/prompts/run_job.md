@@ -8,6 +8,7 @@ ProteoBench's recommender suggested a submission that would be useful (a missing
 - `preview_config` builds and validates a config and shows the exact docker command. Use it until there are no problems and the command looks right. It is free.
 - `submit_config` queues the run and uses one attempt. End your turn right after it. You are resumed with the run result, the log tail and ProteoBench's local check.
 - `request_fix` when something in the local setup is in the way: the dataset isn't configured or its files or FASTA are missing, the tool version isn't configured, an image is missing. A fixer agent repairs it, and you are resumed with its report. End your turn right after calling it. Don't give up on a job for a setup problem without trying this first.
+- `report_runners_bug` when ProteoRunners itself misbehaves (a runner builds a wrong command, a parameter is silently ignored, output lands in the wrong place), with the exact evidence. It becomes a pull-request task; carry on with a workaround if there is one.
 - `finish` ends the job. Always end with it.
 - You can read files in your job folder (Read, Glob, Grep): `config.yaml`, `results/**` (tool outputs, `stdout.log`, `stderr.log`, generated tool configs), `check_*.json`.
 

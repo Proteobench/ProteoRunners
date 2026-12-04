@@ -4,6 +4,8 @@
     python autopilot/orchestrator.py --config autopilot.yaml cycle       # one full cycle
     python autopilot/orchestrator.py --config autopilot.yaml run-one KEY # one suggestion by its key
     python autopilot/orchestrator.py --config autopilot.yaml status
+    python autopilot/orchestrator.py --config autopilot.yaml pr [KEY]    # run one queued ProteoRunners PR task
+    python autopilot/orchestrator.py --config autopilot.yaml report-bug TITLE DETAILS
 
 A cycle: fetch suggestions (ProteoBench recommender) -> map them to ProteoRunners jobs ->
 for each job: fix the local setup if something is missing (fixer agent) -> run it (run agent,
@@ -132,6 +134,18 @@ class Autopilot:
                              "details": f"no enabled {spec['tool']} version is configured"})
         return problems
 
+    def queue_bug_reports(self, reports: list[dict], spec: dict, source: str) -> None:
+        """Turn reported ProteoRunners bugs into PR tasks (run when maintenance.open_prs is on)."""
+        for r in reports:
+            details = (f"Reported by the {source} during job {spec['key']} ({spec['tool']} on {spec['module_id']}, "
+                       f"dataset {spec['dataset']}).\n\n**What happened**\n{r.get('what_happened', '')}\n\n"
+                       f"**Evidence**\n```\n{r.get('evidence', '')}\n```\n")
+            if r.get("suggested_fix"):
+                details += f"\n**Suggested fix**\n{r['suggested_fix']}\n"
+            new = self.ledger.request_bugfix(r["title"], details, spec["runner"], spec["dataset"])
+            where = "PR task queued" if self.s["maintenance"]["open_prs"] else "recorded (PRs are off)"
+            self.log(f"ProteoRunners bug: {r['title']} -> {where if new else 'already reported'}")
+
     # ------------------------------------------------------------------ plan
     def plan(self, refresh: bool = False) -> list[dict]:
         path = self.state / "plan.json"
@@ -200,6 +214,7 @@ class Autopilot:
         outcome = ctx.outcome or {"status": "cannot_fix",
                                   "report": f"The fixer stopped ({res.subtype}) without finishing.\n\n{res.final_text}"}
         self.ledger.record_fix(key, spec["key"], problems, outcome["status"], outcome["report"], res.cost_usd)
+        self.queue_bug_reports(ctx.bug_reports, spec, "fixer")
         for item in ctx.fixed:
             if "version" in item and self.s["maintenance"]["open_prs"]:
                 v = item["version"]
@@ -211,41 +226,50 @@ class Autopilot:
 
     # ------------------------------------------------------------------ optional PRs
     async def run_maintenance(self, task) -> None:
+        import re as _re
+
         from agents import maint_agent_options, run_session
         from maint_tools import MaintContext, build_server
 
         m = self.s["maintenance"]
-        key, runner, version = task["key"], task["runner"], task["version"]
-        branch = f"autopilot/add-{runner}-{version}".replace(" ", "-")
-        workdir = self.state / "maintenance" / f"{dt.date.today()}_{runner}_{version}"
+        key, kind = task["key"], (task["kind"] or "version")
+        if kind == "bug":
+            title = task["title"] or "ProteoRunners bug"
+            slug = _re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40]
+            branch = f"autopilot/fix-{slug}-{key[4:10]}"
+            label = f"fix: {title}"
+        else:
+            title = f"Add {task['runner']} {task['version']}"
+            branch = f"autopilot/add-{task['runner']}-{task['version']}".replace(" ", "-")
+            label = title
+        workdir = self.state / "maintenance" / f"{dt.date.today()}_{branch.split('/')[-1]}"
         worktree = workdir / "ProteoRunners"
         workdir.mkdir(parents=True, exist_ok=True)
-        self.log(f"PR: add {runner} {version} to ProteoRunners (worktree {worktree})")
+        self.log(f"PR agent: {label} (worktree {worktree})")
         subprocess.run(["git", "-C", str(RUNNERS_ROOT), "fetch", "origin", m["base_branch"]], check=True)
         subprocess.run(["git", "-C", str(RUNNERS_ROOT), "worktree", "add", "-B", branch, str(worktree),
                         f"origin/{m['base_branch']}"], check=True)
-        # The base config for preflight: yours, plus what the fixer added locally.
+        # The config for preflight: yours, plus what the fixer added locally.
         merged_cfg = workdir / "config_for_preflight.yaml"
         cfg = json.loads(json.dumps(self.base_cfg))
-        ov = self.overlay
-        cfg.setdefault("datasets", {}).update(ov["datasets"])
+        cfg.setdefault("datasets", {}).update(self.overlay["datasets"])
         merged_cfg.write_text(yaml.safe_dump(cfg))
         ctx = MaintContext(
-            runner=runner, version=version, reason=task["reason"], worktree=worktree, branch=branch,
+            runner=task["runner"], version=task["version"], reason=task["reason"], worktree=worktree, branch=branch,
             repo_slug=m["repo"], token_file=Path(m["github_token_file"]), base_cfg_path=merged_cfg,
-            dataset_for_preflight=task["dataset"] if "dataset" in task.keys() else None,
+            dataset_for_preflight=task["dataset"], kind=kind, title=title,
         )
         self.ledger.update_maintenance(key, status="running")
         lim = self.s["limits"]
         opts = maint_agent_options(worktree, build_server(ctx), self.s["model_maintenance"],
-                                   lim["agent_max_turns"], lim["agent_budget_usd"])
+                                   lim["agent_max_turns"], min(lim["agent_budget_usd"], self.budget_left()))
         res = await run_session("Start with get_task.", opts, workdir / "transcript.jsonl")
         self.ledger.add_spend(res.cost_usd)
         outcome = ctx.outcome or {"status": "failed", "report": f"ended without finish(): {res.subtype}\n{res.final_text}"}
         (workdir / "REPORT.md").write_text(outcome["report"])
         self.ledger.update_maintenance(key, status=outcome["status"], pr_url=ctx.pr_url, summary=outcome["report"][:2000],
                                        cost_usd=res.cost_usd)
-        self.log(f"PR {key}: {outcome['status']} {ctx.pr_url or ''} (${res.cost_usd:.2f})")
+        self.log(f"PR agent {key}: {outcome['status']} {ctx.pr_url or ''} (${res.cost_usd:.2f})")
 
     # ------------------------------------------------------------------ one job
     def _run_proteorunners(self, ctx, timeout_h: float) -> dict:
@@ -337,6 +361,9 @@ class Autopilot:
             res = await run_session(prompt, opts, transcript)
             session, cost = res.session_id or session, cost + res.cost_usd
             self.ledger.add_spend(res.cost_usd)
+            if ctx.bug_reports:
+                self.queue_bug_reports(ctx.bug_reports, spec, "run agent")
+                ctx.bug_reports = []
             if ctx.outcome:
                 break
             if ctx.fix_requests:
@@ -406,8 +433,11 @@ class Autopilot:
         d = self.state / "cycles"
         d.mkdir(exist_ok=True)
         path = d / f"{dt.datetime.now():%Y-%m-%d_%H%M}.md"
+        waiting = self.ledger.queued_maintenance()
+        pending = "".join(f"- {r['title'] or ('add ' + str(r['runner']) + ' ' + str(r['version']))}\n" for r in waiting)
         path.write_text("# Autopilot cycle\n\n```\n" + "\n".join(self.log_lines) + "\n```\n"
-                        f"\nSpent today: ${self.ledger.spent_today():.2f}\n")
+                        f"\nSpent today: ${self.ledger.spent_today():.2f}\n"
+                        + (f"\n## ProteoRunners PR tasks waiting\n{pending}" if pending else ""))
         self.log(f"summary: {path}")
 
 
@@ -421,6 +451,11 @@ def main(argv=None) -> None:
     one = sub.add_parser("run-one")
     one.add_argument("key")
     sub.add_parser("status")
+    pr = sub.add_parser("pr", help="run one queued ProteoRunners PR task now (the oldest, or by key prefix)")
+    pr.add_argument("key", nargs="?")
+    rb = sub.add_parser("report-bug", help="queue a ProteoRunners bug for the PR agent by hand")
+    rb.add_argument("title")
+    rb.add_argument("details", help="what happens, with the exact evidence")
     args = p.parse_args(argv)
     ap = Autopilot(load_settings(args.config))
 
@@ -451,8 +486,20 @@ def main(argv=None) -> None:
             print(f"jobs {row['status']:<16} {row['n']:4d}  ${row['c'] or 0:.2f}")
         for row in ap.ledger.db.execute("SELECT key, status, problems FROM fixes ORDER BY updated DESC LIMIT 10"):
             print(f"fix  {row['key']}  {row['status']:<12} {row['problems'][:100]}")
-        for row in ap.ledger.db.execute("SELECT key, status, pr_url FROM maintenance ORDER BY updated DESC LIMIT 10"):
-            print(f"PR   {row['key']:<24} {row['status']:<12} {row['pr_url'] or ''}")
+        for row in ap.ledger.db.execute("SELECT * FROM maintenance ORDER BY updated DESC LIMIT 10"):
+            what = row["title"] or f"add {row['runner']} {row['version']}"
+            print(f"PR   {row['status']:<12} {what[:70]:<70} {row['pr_url'] or ''}")
+    elif args.cmd == "report-bug":
+        new = ap.ledger.request_bugfix(args.title, f"Reported by hand.\n\n{args.details}", None, None)
+        print("queued" if new else "already reported")
+    elif args.cmd == "pr":
+        task = ap.ledger.db.execute("SELECT * FROM maintenance WHERE key LIKE ?", (args.key + "%",)).fetchone() \
+            if args.key else (ap.ledger.queued_maintenance() or [None])[0]
+        if task is None:
+            raise SystemExit("no PR task queued (see 'status')")
+        if not ap.s["maintenance"].get("github_token_file"):
+            raise SystemExit("set maintenance.github_token_file first")
+        asyncio.run(ap.run_maintenance(task))
         print(f"spent today: ${ap.ledger.spent_today():.2f}")
 
 

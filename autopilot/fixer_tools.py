@@ -61,6 +61,7 @@ class FixContext:
     workdir: Path
     outcome: dict | None = None
     fixed: list = field(default_factory=list)
+    bug_reports: list = field(default_factory=list)
 
 
 def _text(obj) -> dict:
@@ -96,6 +97,62 @@ def image_allowed(runner: str, image: str) -> bool:
     last = image.split("/")[-1]
     repo = image.rsplit(":", 1)[0] if ":" in last else image
     return repo in IMAGE_ALLOWLIST.get(runner, ())
+
+
+class DownloadError(Exception):
+    pass
+
+
+def download_and_unpack(url: str, dest: Path, margin: float = 2.2) -> dict:
+    """Stream `url` to dest/<archive>, check free space first (archive + unpacked ~ `margin` x size),
+    unpack .tar.gz/.tar/.zip safely into dest, delete the archive. Returns what landed where."""
+    import tarfile
+    import urllib.request
+
+    dest.mkdir(parents=True, exist_ok=True)
+    name = url.rstrip("/").split("/")[-1] or "download"
+    archive = dest / name
+    req = urllib.request.Request(url, headers={"User-Agent": "proteobench-autopilot"})
+    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - URL comes from the ProteoRunners catalog
+        size = int(resp.headers.get("Content-Length") or 0)
+        free = shutil.disk_usage(dest).free
+        if size and size * margin > free:
+            raise DownloadError(f"not enough disk space: archive {size / 1e9:.1f} GB needs about "
+                                f"{size * margin / 1e9:.1f} GB with unpacking, {free / 1e9:.1f} GB free in {dest}")
+        with open(archive, "wb") as f:
+            shutil.copyfileobj(resp, f, length=8 * 1024 * 1024)
+
+    root = dest.resolve()
+
+    def _safe(target: Path) -> bool:
+        t = target.resolve()
+        return t == root or root in t.parents
+
+    low = name.lower()
+    try:
+        if low.endswith((".tar.gz", ".tgz", ".tar")):
+            with tarfile.open(archive) as tar:
+                for m in tar.getmembers():
+                    if not (m.isfile() or m.isdir()) or not _safe(dest / m.name):
+                        raise DownloadError(f"refusing unsafe archive entry {m.name!r}")
+                tar.extractall(dest)  # entries checked above: only files/dirs inside dest
+        elif low.endswith(".zip"):
+            with zipfile.ZipFile(archive) as z:
+                for m in z.namelist():
+                    if not _safe(dest / m):
+                        raise DownloadError(f"refusing unsafe archive entry {m!r}")
+                z.extractall(dest)
+        else:
+            return {"downloaded": str(archive), "gb": round(archive.stat().st_size / 1e9, 2), "unpacked": False}
+    except (tarfile.TarError, zipfile.BadZipFile) as e:
+        raise DownloadError(f"could not unpack {name}: {e}") from e
+    gb = archive.stat().st_size / 1e9
+    archive.unlink()
+    folders = sorted({str(p.parent) for p in dest.rglob("*") if p.suffix.lower() in MS_SUFFIXES or
+                      (p.is_dir() and p.suffix.lower() == ".d")})
+    fastas = sorted(str(p) for p in dest.rglob("*") if p.is_file() and
+                    p.name.lower().endswith((".fasta", ".fa", ".fasta.gz", ".zip", ".txt")) and "fasta" in p.name.lower())
+    return {"downloaded_gb": round(gb, 2), "unpacked_into": str(dest), "ms_folders": folders, "fasta_candidates": fastas}
 
 
 def catalog() -> dict:
@@ -156,7 +213,8 @@ def build_tools(ctx: FixContext) -> list:
                     dirnames[:] = [d for d in dirnames if not d.lower().endswith(".d") and not d.startswith(".")]
                     for f in filenames:
                         low = f.lower()
-                        if low.endswith((".fasta", ".fa", ".fasta.gz")) or ("fasta" in low and low.endswith(".zip")):
+                        if low.endswith((".fasta", ".fa", ".fasta.gz")) or \
+                                ("fasta" in low and low.endswith((".zip", ".txt"))):
                             fastas.append(str(here / f))
                         elif low.endswith(ARCHIVE_SUFFIXES):
                             archives.append(str(here / f))
@@ -184,7 +242,7 @@ def build_tools(ctx: FixContext) -> list:
 
     # ------------------------------------------------------------------ datasets
     @tool("prepare_fasta", "Make a writable copy of a FASTA under data_dir/fasta/<dataset>/: from a .fasta/.fa, "
-          ".fasta.gz, or a .zip containing one. Tools write decoys next to the FASTA, so always use the copy.",
+          ".fasta.gz, a FASTA shipped as .txt, or a .zip containing one. Tools write decoys next to the FASTA, so always use the copy.",
           {"source": str})
     async def prepare_fasta(args):
         src = _inside(args["source"])
@@ -211,34 +269,33 @@ def build_tools(ctx: FixContext) -> list:
                     shutil.copyfileobj(fin, fout)
                 out = [str(target)]
             else:
-                target = dest_dir / src.name
+                # ProteoBench ships some FASTAs as .txt (e.g. the entrapment one); tools expect .fasta.
+                stem = src.name[:-4] if name.endswith(".txt") else src.name
+                target = dest_dir / (stem if stem.lower().endswith((".fasta", ".fa")) else stem + ".fasta")
                 shutil.copyfile(src, target)
                 out = [str(target)]
         except (OSError, zipfile.BadZipFile) as e:
             return _error(f"could not prepare {src}: {e}")
         return _text({"fasta_files": out, "note": "If there are several (e.g. a decoy), register the target FASTA."})
 
-    @tool("download_dataset", "Download the dataset from the ProteoBench server with ProteoRunners' setup "
-          "(catalog URL), into data_dir. Can be tens of GB and take hours. Only if it is not on the data roots.", {})
+    @tool("download_dataset", "Download the dataset's archive from the ProteoBench server (the URL in ProteoRunners' "
+          "catalog) into data_dir/datasets/<dataset>/ and unpack it. Checks free disk space first. Can be tens of GB "
+          "and take hours. Only when the data is not on the data roots. Afterwards: list_dir, prepare_fasta, "
+          "register_dataset.", {})
     async def download_dataset(_args):
         if not ctx.allow_downloads:
             return _error("downloads are switched off (fixer.allow_downloads: false)")
-        if ctx.dataset not in catalog():
-            return _error(f"{ctx.dataset} is not in ProteoRunners' download catalog")
-        dl_dir = ctx.data_dir / "datasets"
-        dl_dir.mkdir(parents=True, exist_ok=True)
-        free_gb = shutil.disk_usage(dl_dir).free / 1e9
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = Path(tmp) / "config.yaml"
-            cmd = ["nextflow", "run", str(RUNNERS_ROOT / "setup.nf"), "--non_interactive", "--config", str(cfg),
-                   "--setup_tools", "none", "--download_datasets", ctx.dataset, "--data_dir", str(dl_dir)]
-            env = {**_clean_env(), "NXF_SYNTAX_PARSER": "v1"}
-            code, out = await _run(cmd, timeout=8 * 3600, cwd=Path(tmp), env=env)
-            entry = None
-            if cfg.exists():
-                entry = ((yaml.safe_load(cfg.read_text()) or {}).get("datasets") or {}).get(ctx.dataset)
-        result = {"exit": code, "free_gb_before": round(free_gb), "dataset_entry_from_setup": entry, "log_tail": out[-3000:]}
-        return _text(result) if code == 0 and entry else _error(json.dumps(result, indent=2))
+        url = (catalog().get(ctx.dataset) or {}).get("url")
+        if not url:
+            return _error(f"{ctx.dataset} has no download URL in ProteoRunners' catalog")
+        dest = ctx.data_dir / "datasets" / ctx.dataset
+        try:
+            result = await asyncio.wait_for(asyncio.to_thread(download_and_unpack, url, dest), timeout=12 * 3600)
+        except asyncio.TimeoutError:
+            return _error("download did not finish within 12 hours")
+        except DownloadError as e:
+            return _error(str(e))
+        return _text(result)
 
     @tool("register_dataset", "Add the dataset to local setup so jobs can use it. path: the folder that directly "
           "contains the MS files. fasta: a prepared FASTA (from prepare_fasta, or download_dataset's entry). "
@@ -370,6 +427,19 @@ def build_tools(ctx: FixContext) -> list:
         ctx.fixed.append({"version": entry})
         return _text({"registered": entry, "command": command})
 
+    @tool("report_runners_bug", "Report a bug in ProteoRunners itself (its scripts, runners or catalog), as "
+          "opposed to a problem with this machine's setup. It becomes a pull-request task for the PR agent. "
+          "Report it, then work around it if you can and carry on.",
+          {"type": "object",
+           "properties": {"title": {"type": "string", "description": "one line: what is wrong"},
+                          "what_happened": {"type": "string", "description": "what you did and what went wrong"},
+                          "evidence": {"type": "string", "description": "exact error output, log lines, file and line"},
+                          "suggested_fix": {"type": "string"}},
+           "required": ["title", "what_happened", "evidence"]})
+    async def report_runners_bug(args):
+        ctx.bug_reports.append({k: args.get(k, "") for k in ("title", "what_happened", "evidence", "suggested_fix")})
+        return _text("Reported. Continue with a local workaround if there is one.")
+
     @tool("finish", "End the fix. status: fixed (every problem solved), partly_fixed, cannot_fix. report: markdown "
           "saying what you found, what you changed in local setup, and what is still missing and why.",
           {"type": "object",
@@ -382,7 +452,7 @@ def build_tools(ctx: FixContext) -> list:
         return _text("Recorded. End your turn.")
 
     return [get_task, scan_data_roots, list_dir, prepare_fasta, download_dataset, register_dataset,
-            pull_image, build_diann_image, run_in_image, register_version, finish]
+            pull_image, build_diann_image, run_in_image, register_version, report_runners_bug, finish]
 
 
 def build_server(ctx: FixContext):

@@ -32,6 +32,7 @@ class JobContext:
     pending: dict | None = None  # config the agent submitted, for the orchestrator to run
     outcome: dict | None = None  # set by finish()
     fix_requests: list = field(default_factory=list)  # setup problems for the fixer agent
+    bug_reports: list = field(default_factory=list)  # ProteoRunners bugs, for the PR agent
 
     @property
     def config_path(self) -> Path:
@@ -137,6 +138,19 @@ def build_tools(ctx: JobContext) -> list:
         ctx.fix_requests.append({"kind": args["kind"], "runner": spec["runner"], "dataset": spec["dataset"],
                                  "version": args.get("version"), "details": args["details"]})
         return _text("Queued for the fixer. End your turn now; you will be resumed with its report.")
+
+    @tool("report_runners_bug", "Report a bug in ProteoRunners itself (its scripts, runners or catalog), as "
+          "opposed to a problem with this machine's setup. It becomes a pull-request task for the PR agent. "
+          "Report it, then work around it if you can and carry on.",
+          {"type": "object",
+           "properties": {"title": {"type": "string", "description": "one line: what is wrong"},
+                          "what_happened": {"type": "string", "description": "what you did and what went wrong"},
+                          "evidence": {"type": "string", "description": "exact error output, log lines, file and line"},
+                          "suggested_fix": {"type": "string"}},
+           "required": ["title", "what_happened", "evidence"]})
+    async def report_runners_bug(args):
+        ctx.bug_reports.append({k: args.get(k, "") for k in ("title", "what_happened", "evidence", "suggested_fix")})
+        return _text("Reported. Continue with a local workaround if there is one.")
 
     @tool("finish", "End the job. status: success (ran, check ok), flagged (ran, but the check or your own "
           "review found something a person should look at), failed, not_runnable (the suggestion itself can't be "

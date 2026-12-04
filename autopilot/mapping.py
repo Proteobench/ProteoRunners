@@ -241,7 +241,8 @@ def to_job(rec: dict, available_runners: set[str], baselines: list[dict] | None 
         return None, f"no ProteoRunners runner for {tool}"
     runner = TOOL_TO_RUNNER[tool]
     if runner not in available_runners:
-        return None, f"runner {runner} is not enabled in the base config"
+        return None, (f"{runner} is not in selection.runners, or has no '{runner}' section under tools: in your "
+                      "ProteoRunners config.yaml")
     if rec.get("direction") and rec["direction"] not in DIRECTIONS:
         return None, f"unknown direction {rec['direction']!r}"
 

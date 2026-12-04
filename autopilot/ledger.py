@@ -38,10 +38,11 @@ class Ledger:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        try:  # ledgers created before the fixer existed
-            self.db.execute("ALTER TABLE maintenance ADD COLUMN dataset TEXT")
-        except sqlite3.OperationalError:
-            pass
+        for col in ("dataset TEXT", "kind TEXT DEFAULT 'version'", "title TEXT"):  # older ledgers
+            try:
+                self.db.execute(f"ALTER TABLE maintenance ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
 
     # -- jobs
     def job(self, key: str):
@@ -87,6 +88,22 @@ class Ledger:
             "INSERT INTO maintenance (key, runner, version, reason, dataset, status, created, updated) "
             "VALUES (?,?,?,?,?,?,?,?)",
             (key, runner, version, reason, dataset, "queued", now, now),
+        )
+        self.db.commit()
+        return True
+
+    def request_bugfix(self, title: str, details: str, runner: str | None, dataset: str | None) -> bool:
+        """Queue a 'fix this ProteoRunners bug' PR task. False if the same title was reported before."""
+        import hashlib
+
+        key = "bug:" + hashlib.sha1(" ".join(title.lower().split()).encode()).hexdigest()[:10]
+        if self.maintenance(key):
+            return False
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO maintenance (key, runner, version, reason, dataset, kind, title, status, created, updated) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (key, runner, None, details, dataset, "bug", title, "queued", now, now),
         )
         self.db.commit()
         return True

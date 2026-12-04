@@ -11,7 +11,7 @@ Runs the submissions ProteoBench's recommender suggests, using ProteoRunners, on
  3. fix        fixer agent (when setup is missing)    find dataset on data roots or download → prepare FASTA → add tool version → local_setup.yaml
  4. run        run agent  ⇄  orchestrator             agent writes config → orchestrator runs docker → local check → agent fixes, asks the fixer, or finishes
  5. review     jobs/<date>_<key>_<module>_<runner>/   REPORT.md, config.yaml, results/, check_N.json, transcript.jsonl
- (6. PR        optional: offer versions the fixer added back to ProteoRunners as pull requests)
+ 6. PR         PR agent (git worktree, maintenance.open_prs)   fix ProteoRunners bugs the agents reported, add versions → tests → PR
 ```
 
 ## Who does what
@@ -23,7 +23,7 @@ Runs the submissions ProteoBench's recommender suggests, using ProteoRunners, on
 | Start the docker run | Orchestrator | A run takes hours. The agent's session ends, and it is resumed with the result, so no tokens are spent while it waits |
 | Check the result | `pb_helper.py check` (ProteoBench's own `load_params_file` + `benchmarking`, token=None) | The same code path the upload tab uses. It also confirms the requested change shows up in the parsed parameters, and compares precursor count and median abs(epsilon) with earlier runs of the same tool |
 | Make a blocked job runnable: locate or download the dataset, prepare the FASTA, find and verify the image for a version | **Fixer agent** | Data layouts and image tags vary; matching files to a module and checking an image's real version needs judgment |
-| Optional: contribute a version back to ProteoRunners | PR agent (`maintenance.open_prs`) | Edit template/README, run the tests, open a PR for review |
+| Fix a bug in ProteoRunners itself that an agent ran into, or contribute a version back | **PR agent** (`maintenance.open_prs`) | Agents report bugs with evidence (`report_runners_bug`) and work around them locally; the PR agent reads the code, makes the smallest fix, adds a test, and opens a PR once the tests pass |
 
 ### Local setup
 The fixer writes to `<state_dir>/local_setup.yaml`, which jobs layer over your ProteoRunners `config.yaml`; your `config.yaml` is never edited. To make a fix permanent for manual runs too, copy the entry over. Delete an entry to undo it.
@@ -48,9 +48,11 @@ Both the fixer and the PR agent go through the same mediated Docker tools:
 - `pull_image` only pulls from per-tool repositories listed in `IMAGE_ALLOWLIST`.
 - `run_in_image` runs a command with `--network none --read-only --cap-drop ALL`, 2 CPUs, 2 GB and a 120 s limit, again only for allowlisted images.
 
-**PR agent** (optional): may also edit files inside its git worktree (`Edit(/**)`).
-- `open_pull_request` is refused until `check_version_entry` has passed.
-- `open_pull_request` is also refused if the change touches anything outside `PR_PATH_ALLOWLIST` (template, README, setup.nf, runners/, nextflow/, tests/). The point is to keep the agent out of `.github/`: a branch in the main repository runs CI with the repository's secrets.
+**PR agent** (`maintenance.open_prs`): may also edit files inside its git worktree (`Edit(/**)`).
+- Bug fixes: `open_pull_request` is refused unless `run_tests` (pytest, plus nf-test when installed) passed on exactly the changes being proposed.
+- Versions: `open_pull_request` is refused until `check_version_entry` has passed.
+- With PRs off, bug reports are still recorded: `status` and each cycle summary list them, and `pr [KEY]` runs one on demand.
+- `open_pull_request` is also refused if the change touches anything outside `PR_PATH_ALLOWLIST` (template, README, the Nextflow scripts, runners/, nextflow/, the validator, tests/). The point is to keep the agent out of `.github/`: a branch in the main repository runs CI with the repository's secrets.
 
 **Untrusted text.** The agents read text they don't control:
 - tool logs;

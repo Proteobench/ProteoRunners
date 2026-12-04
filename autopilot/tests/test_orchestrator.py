@@ -217,3 +217,46 @@ def test_unreachable_data_root_stops_before_agent(tmp_path, base_cfg, monkeypatc
     out = asyncio.run(ap.run_fixer(spec.to_dict(), [{"kind": "dataset", "details": "x"}]))
     assert out["status"] == "cannot_fix" and "not responding" in out["report"]
     assert ap.ledger.fix(orchestrator.problem_key([{"kind": "dataset"}])) is None  # not cooled down
+
+
+def test_bug_reports_become_pr_tasks_once(tmp_path, base_cfg):
+    ap = _autopilot(tmp_path, base_cfg)
+    spec, _ = to_job(REC, {"sage"})
+    report = {"title": "setup.nf ignores --download_datasets", "what_happened": "x", "evidence": "y"}
+    ap.queue_bug_reports([report], spec.to_dict(), "fixer")
+    ap.queue_bug_reports([{**report, "title": "Setup.nf  ignores --download_datasets"}], spec.to_dict(), "run agent")
+    queued = ap.ledger.queued_maintenance()
+    assert len(queued) == 1 and queued[0]["kind"] == "bug" and "y" in queued[0]["reason"]
+
+
+def test_pr_gate_for_bug_fixes(tmp_path):
+    import subprocess
+
+    from maint_tools import MaintContext, build_tools
+
+    wt = tmp_path / "wt"
+    (wt / "tests" / "python").mkdir(parents=True)
+    (wt / "tests" / "python" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    (wt / "setup.nf").write_text("// v1\n")
+    subprocess.run(["git", "init", "-q"], cwd=wt, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=wt, check=True)
+    ctx = MaintContext(runner=None, version=None, reason="evidence", worktree=wt, branch="b", repo_slug="o/r",
+                       token_file=tmp_path / "token", base_cfg_path=tmp_path / "c.yaml", dataset_for_preflight=None,
+                       kind="bug", title="setup.nf ignores --download_datasets")
+    tools = {t.name: t for t in build_tools(ctx)}
+    pr = lambda: asyncio.run(tools["open_pull_request"].handler({"title": "Fix", "body": "b"}))  # noqa: E731
+
+    (wt / "setup.nf").write_text("// v2 fixed\n")
+    assert "run_tests has not passed" in pr()["content"][0]["text"]
+
+    asyncio.run(tools["run_tests"].handler({}))
+    assert ctx.tested_state is not None
+    (wt / "setup.nf").write_text("// v3 changed after testing\n")
+    assert "run_tests has not passed" in pr()["content"][0]["text"]
+
+    (wt / ".github").mkdir()
+    (wt / ".github" / "ci.yml").write_text("on: push\n")
+    asyncio.run(tools["run_tests"].handler({}))
+    msg = pr()["content"][0]["text"]
+    assert "may not be changed" in msg and ".github/ci.yml" in msg  # passed the test gate, stopped by the path check

@@ -47,9 +47,11 @@ fixer:
   data_dir: /srv/proteobench/autopilot/data   # writable: prepared FASTAs, downloads
   allow_downloads: true                # download from the ProteoBench server when not on the data roots
 
-# Optional: offer tool versions the fixer added locally back to ProteoRunners as pull requests.
+# Pull requests to ProteoRunners: fixes for bugs the agents ran into (reported with evidence),
+# and tool versions the fixer added locally. Off: bug reports are only recorded (see `status`).
 maintenance:
   open_prs: false
+  # Install nf-test (README of ProteoRunners) so fixes to the Nextflow scripts are tested before a PR.
   repo: Proteobench/ProteoRunners
   base_branch: main
   # Fine-grained token: this one repository, Contents read/write + Pull requests read/write.

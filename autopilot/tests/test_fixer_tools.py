@@ -126,3 +126,49 @@ def test_register_counts_only_files_of_the_format(env):
     _, prepared = call(tools, "prepare_fasta", {"source": str(ds / "fasta" / "ProteoBenchFASTA_HYE.zip")})
     err, reg = call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": prepared["fasta_files"][0]})
     assert not err and reg["ms_files"] == 2  # the .raw files; the mzML next to them are not used
+
+
+def _archive(tmp_path, members: dict) -> Path:
+    import io
+    import tarfile
+
+    path = tmp_path / "all_data_TEST.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def test_download_and_unpack(tmp_path):
+    from fixer_tools import download_and_unpack
+
+    arc = _archive(tmp_path, {"raws/DIA/LFQ_A_01.raw": b"x" * 100, "raws/DIA/LFQ_B_01.raw": b"x" * 100,
+                              "fasta/ProteoBenchFASTA_HYE.zip": b"PK", "fasta/ProteoBenchFASTA_pep.txt": b">p\nPEP\n"})
+    out = download_and_unpack(arc.as_uri(), tmp_path / "dl" / "TEST")
+    assert out["ms_folders"] == [str(tmp_path / "dl" / "TEST" / "raws" / "DIA")]
+    assert len(out["fasta_candidates"]) == 2
+    assert not (tmp_path / "dl" / "TEST" / arc.name).exists()  # archive removed after unpacking
+
+
+def test_download_refuses_unsafe_archive_and_full_disk(tmp_path, monkeypatch):
+    import fixer_tools
+    from fixer_tools import DownloadError, download_and_unpack
+
+    evil = _archive(tmp_path, {"../escape.txt": b"boom"})
+    with pytest.raises(DownloadError, match="unsafe"):
+        download_and_unpack(evil.as_uri(), tmp_path / "dl" / "EVIL")
+    assert not (tmp_path / "dl" / "escape.txt").exists()
+
+    ok = _archive(tmp_path, {"raws/x.raw": b"x" * 1000})
+    monkeypatch.setattr(fixer_tools.shutil, "disk_usage", lambda p: type("U", (), {"free": 10})())
+    with pytest.raises(DownloadError, match="disk space"):
+        download_and_unpack(ok.as_uri(), tmp_path / "dl" / "FULL")
+
+
+def test_fixer_reports_runners_bug(env):
+    ctx, tools, _ = env
+    call(tools, "report_runners_bug", {"title": "setup.nf ignores --download_datasets without tools",
+                                       "what_happened": "x", "evidence": "No datasets to download for this run"})
+    assert ctx.bug_reports[0]["title"].startswith("setup.nf ignores")

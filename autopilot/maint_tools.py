@@ -1,4 +1,8 @@
-"""Tools for the maintenance agent, which adds missing tool versions to ProteoRunners.
+"""Tools for the PR agent, which improves ProteoRunners itself through pull requests.
+
+Two kinds of task:
+- version: add a tool version the fixer already set up locally, so everyone gets it;
+- bug: fix a problem in ProteoRunners that an agent ran into and reported (report_runners_bug).
 
 The agent edits files in a fresh git worktree (built-in Edit/Write, limited to that
 folder) and calls these tools for everything else. Docker, git and GitHub run here,
@@ -13,10 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
 import shlex
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,14 +35,15 @@ SERVER = "maint"
 from fixer_tools import IMAGE_ALLOWLIST  # noqa: E402  (one allowlist for both agents)
 from fixer_tools import image_allowed as _image_allowed  # noqa: E402
 
-PR_PATH_ALLOWLIST = ("config.template.yaml", "README.md", "setup.nf", "runners/", "nextflow/", "tests/python/",
-                     "tests/fixtures/")
+PR_PATH_ALLOWLIST = ("config.template.yaml", "README.md", "setup.nf", "proteobench.nf", "runners/", "nextflow/",
+                     "config_validator.py", "run_proteobench.py", "tests/python/", "tests/nextflow/",
+                     "tests/fixtures/", "tests/lib/")
 
 
 @dataclass
 class MaintContext:
-    runner: str
-    version: str
+    runner: str | None
+    version: str | None
     reason: str
     worktree: Path
     branch: str
@@ -48,6 +55,9 @@ class MaintContext:
     pr_url: str | None = None
     outcome: dict | None = None
     new_entry: dict | None = None
+    kind: str = "version"  # version | bug
+    title: str = ""
+    tested_state: str | None = None  # tree state on which run_tests last passed
 
 
 def _text(obj) -> dict:
@@ -79,14 +89,29 @@ def _clean_env() -> dict:
 
 
 def build_tools(ctx: MaintContext) -> list:
-    @tool("get_task", "Which runner and version to add, why, and where you are working.", {})
+    async def tree_state() -> str:
+        _, status = await _run(["git", "status", "--porcelain", "--untracked-files=all"], timeout=30, cwd=ctx.worktree)
+        _, diff = await _run(["git", "diff", "HEAD"], timeout=30, cwd=ctx.worktree)
+        untracked = [ln[3:] for ln in status.splitlines() if ln.startswith("??")]
+        blob = status + diff + "".join((ctx.worktree / u).read_text(errors="replace") for u in untracked
+                                       if (ctx.worktree / u).is_file())
+        return hashlib.sha1(blob.encode()).hexdigest()
+
+    @tool("get_task", "The task (kind version or bug), its details and evidence, and where you are working.", {})
     async def get_task(_args):
-        return _text({
-            "runner": ctx.runner, "version": ctx.version, "reason": ctx.reason,
-            "worktree": str(ctx.worktree), "branch": ctx.branch,
-            "image_repositories_allowed": IMAGE_ALLOWLIST.get(ctx.runner),
-            "hint": "Read README.md ('Adding a new tool version', 'Tool overview') and config.template.yaml first.",
-        })
+        task = {"kind": ctx.kind, "title": ctx.title, "details": ctx.reason,
+                "worktree": str(ctx.worktree), "branch": ctx.branch,
+                "files_you_may_change": PR_PATH_ALLOWLIST,
+                "nf_test_available": shutil.which("nf-test") is not None}
+        if ctx.kind == "version":
+            task.update({"runner": ctx.runner, "version": ctx.version,
+                         "image_repositories_allowed": IMAGE_ALLOWLIST.get(ctx.runner),
+                         "hint": "Read README.md ('Adding a new tool version', 'Tool overview') and "
+                                 "config.template.yaml first."})
+        else:
+            task["hint"] = ("Reproduce from the evidence by reading the code, make the smallest fix, add or adjust "
+                            "a test where the suite can cover it, run_tests, then open_pull_request.")
+        return _text(task)
 
     @tool("pull_image", "docker pull an image from this runner's allowed repositories.", {"image": str})
     async def pull_image(args):
@@ -136,6 +161,8 @@ def build_tools(ctx: MaintContext) -> list:
           "command it would run. Pass the entry as YAML, e.g. 'id: \"2.6.0\"\\nimage: diann:2.6.0\\n...'.",
           {"version_entry_yaml": str})
     async def check_version_entry(args):
+        if ctx.kind != "version":
+            return _error("only for version tasks")
         from jobconfig import build_job_config, dry_run_command, load_yaml, validate
 
         try:
@@ -173,11 +200,21 @@ def build_tools(ctx: MaintContext) -> list:
         return _text({"ok": True, "command": command,
                       "note": "Passing this does not prove the search works; the first real job on it does."})
 
-    @tool("run_tests", "Run ProteoRunners' Python test suite (pytest) in your worktree.", {})
+    @tool("run_tests", "Run ProteoRunners' tests in your worktree: pytest (tests/python) and, when nf-test is "
+          "installed, the Nextflow tests (tests/nextflow, a few minutes). A bug-fix PR needs this to pass on "
+          "exactly the changes you open the PR with.", {})
     async def run_tests(_args):
-        code, out = await _run(["python3", "-m", "pytest", "-q", "tests/python"], timeout=900,
-                               cwd=ctx.worktree, env=_clean_env())
-        return _text(f"exit {code}\n{out}")
+        env = {**_clean_env(), "NXF_SYNTAX_PARSER": "v1"}
+        code, out = await _run(["python3", "-m", "pytest", "-q", "tests/python"], timeout=900, cwd=ctx.worktree, env=env)
+        report = f"pytest: exit {code}\n{out[-3000:]}"
+        nf_code = 0
+        if shutil.which("nf-test"):
+            nf_code, nf_out = await _run(["nf-test", "test", "tests/nextflow"], timeout=1800, cwd=ctx.worktree, env=env)
+            report += f"\n\nnf-test: exit {nf_code}\n{nf_out[-3000:]}"
+        else:
+            report += "\n\nnf-test is not installed here, so setup.nf/proteobench.nf changes are only checked by CI."
+        ctx.tested_state = await tree_state() if code == 0 and nf_code == 0 else None
+        return _text(report)
 
     @tool("git_diff", "Show your changes so far.", {})
     async def git_diff(_args):
@@ -185,15 +222,22 @@ def build_tools(ctx: MaintContext) -> list:
         _, full = await _run(["git", "diff", "HEAD"], timeout=30, cwd=ctx.worktree)
         return _text(out + "\n" + full)
 
-    @tool("open_pull_request", "Commit everything in the worktree, push the branch and open a PR. Only "
-          "allowed after check_version_entry passed for version_id.",
-          {"version_id": str, "title": str, "body": str})
+    @tool("open_pull_request", "Commit everything in the worktree, push the branch and open a PR. Version tasks: "
+          "only after check_version_entry passed for version_id. Bug tasks: only after run_tests passed on "
+          "exactly the current changes (leave version_id empty).",
+          {"type": "object",
+           "properties": {"version_id": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}},
+           "required": ["title", "body"]})
     async def open_pull_request(args):
         if ctx.pr_url:
             return _error(f"already opened: {ctx.pr_url}")
-        entry = ctx.verified_entries.get(args["version_id"])
-        if entry is None:
-            return _error("run check_version_entry for this version first")
+        entry = None
+        if ctx.kind == "version":
+            entry = ctx.verified_entries.get(args.get("version_id") or "")
+            if entry is None:
+                return _error("run check_version_entry for this version first")
+        elif ctx.tested_state is None or ctx.tested_state != await tree_state():
+            return _error("run_tests has not passed on exactly these changes; run it (again) first")
         # A branch in the main repo runs its CI with the repo's secrets, so the agent may only touch
         # the files a version bump needs, never workflows or anything outside these paths.
         _, status = await _run(["git", "status", "--porcelain", "--untracked-files=all"], timeout=30, cwd=ctx.worktree)
@@ -216,7 +260,7 @@ def build_tools(ctx: MaintContext) -> list:
                                 f"HEAD:refs/heads/{ctx.branch}"], timeout=300, cwd=ctx.worktree)
         if code != 0:
             return _error(f"push failed:\n{out.replace(token, '***')}")
-        body = args["body"] + "\n\n---\nOpened by the ProteoBench autopilot maintenance agent. Please review before merging."
+        body = args["body"] + "\n\n---\nOpened by the ProteoBench autopilot PR agent. Please review before merging."
         env = {**_clean_env(), "GH_TOKEN": token}
         code, out = await _run(["gh", "pr", "create", "--repo", ctx.repo_slug, "--head", ctx.branch,
                                 "--title", args["title"], "--body", body, "--label", "autopilot"],
@@ -230,10 +274,11 @@ def build_tools(ctx: MaintContext) -> list:
         ctx.new_entry = entry
         return _text(f"Opened {ctx.pr_url}")
 
-    @tool("finish", "End the task. status: pr_opened, cannot_add (explain why, e.g. no image or recipe exists), "
-          "failed. report: markdown for the maintainers.",
+    @tool("finish", "End the task. status: pr_opened; cannot_add (version: no image or recipe exists); "
+          "not_a_bug (the report was mistaken, or it is already fixed on main); failed. "
+          "report: markdown for the maintainers.",
           {"type": "object",
-           "properties": {"status": {"type": "string", "enum": ["pr_opened", "cannot_add", "failed"]},
+           "properties": {"status": {"type": "string", "enum": ["pr_opened", "cannot_add", "not_a_bug", "failed"]},
                           "report": {"type": "string"}},
            "required": ["status", "report"]})
     async def finish(args):

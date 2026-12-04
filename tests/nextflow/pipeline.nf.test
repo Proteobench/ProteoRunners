@@ -35,6 +35,30 @@ nextflow_pipeline {
         }
     }
 
+    test("first run with --setup_tools none: still downloads the datasets named in --download_datasets") {
+        when {
+            params {
+                def dir = Fixtures.prepare(baseDir, "${outputDir}/run", null)
+                config            = "${dir}/config.yaml"
+                datasets_catalog  = "${dir}/catalog.yaml"
+                non_interactive   = true
+                setup_tools       = 'none'
+                download_datasets = 'TINY_DIA'
+                tool              = 'none'
+            }
+        }
+        then {
+            // Whether the run itself goes on with no tools is not what this
+            // test checks; only the dataset step is.
+            assert !workflow.stdout.any { l -> l.contains('No datasets to download') }
+            def dir = new File("${outputDir}/run")
+            def ds = new File(dir, 'data/TINY_DIA')
+            assert new File(ds, 'HYE.fasta').isFile()
+            assert !new File(ds, '.proteorunners_incomplete').exists()
+            assert !new File(dir, 'data/TINY_DDA').exists()
+        }
+    }
+
     test("missing image, non-interactive: stops with a clear message and never disables the tool") {
         when {
             params {

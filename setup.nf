@@ -916,7 +916,10 @@ def renderTool(tool, r, existingBlock, resolvedDatasets) {
 def downloadDatasets(tools, required, dataDir) {
     def resolvedDatasets = [:]
     def downloaded = []
-    if (params.skip_datasets || (tools.isEmpty() && !required)) {
+    // Datasets named in --download_datasets are wanted even when no tool uses them.
+    def named = params.download_datasets && params.download_datasets.toString() != 'all' ?
+        params.download_datasets.toString().split(',').collect { w -> w.trim() }.findAll { w -> w } : []
+    if (params.skip_datasets || (tools.isEmpty() && !required && !named)) {
         info('No datasets to download' + (params.skip_datasets ? ' (--skip_datasets given).' : ' for this run.'))
         return [resolved: resolvedDatasets, downloaded: downloaded]
     }
@@ -925,7 +928,7 @@ def downloadDatasets(tools, required, dataDir) {
     def catalogF = catalogFile()
     def catalog = catalogF.exists() ? loadCatalog(catalogF) : [:]
     def enabledAcqs = tools.collect { tool -> acquisitions[tool] ?: ['DDA', 'DIA'] }.flatten().toSet()
-    def relevant = catalog.findAll { name, meta -> meta.acquisition in enabledAcqs || name in required }
+    def relevant = catalog.findAll { name, meta -> meta.acquisition in enabledAcqs || name in required || name in named }
     if (!relevant) {
         warn('No catalog datasets are relevant to the tools you just set up — skipping.')
         return [resolved: resolvedDatasets, downloaded: downloaded]

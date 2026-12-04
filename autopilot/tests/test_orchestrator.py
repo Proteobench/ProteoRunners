@@ -229,10 +229,15 @@ def test_bug_reports_become_pr_tasks_once(tmp_path, base_cfg):
     assert len(queued) == 1 and queued[0]["kind"] == "bug" and "y" in queued[0]["reason"]
 
 
-def test_pr_gate_for_bug_fixes(tmp_path):
+def test_pr_gate_for_bug_fixes(tmp_path, monkeypatch):
     import subprocess
 
+    import maint_tools
     from maint_tools import MaintContext, build_tools
+
+    # Only pytest here: the fake worktree has no Nextflow tests, even where nf-test is installed.
+    real_which = maint_tools.shutil.which
+    monkeypatch.setattr(maint_tools.shutil, "which", lambda name, *a, **k: None if name == "nf-test" else real_which(name))
 
     wt = tmp_path / "wt"
     (wt / "tests" / "python").mkdir(parents=True)

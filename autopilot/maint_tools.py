@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -206,7 +207,10 @@ def build_tools(ctx: MaintContext) -> list:
           "exactly the changes you open the PR with.", {})
     async def run_tests(_args):
         env = {**_clean_env(), "NXF_SYNTAX_PARSER": "v1"}
-        code, out = await _run(["python3", "-m", "pytest", "-q", "tests/python"], timeout=900, cwd=ctx.worktree, env=env)
+        # sys.executable: the autopilot's own Python (with pytest and ProteoRunners' requirements). A bare
+        # `python3` can be the system Python, which may be too old or lack pytest.
+        code, out = await _run([sys.executable, "-m", "pytest", "-q", "tests/python"], timeout=900,
+                               cwd=ctx.worktree, env=env)
         report = f"pytest: exit {code}\n{out[-3000:]}"
         nf_code = 0
         if shutil.which("nf-test"):

@@ -98,27 +98,65 @@ def test_agent_that_never_finishes_is_nudged_once(tmp_path, base_cfg, monkeypatc
     captured = _script(monkeypatch, [idle, idle])
     spec, _ = to_job(REC, {"sage"})
     assert asyncio.run(ap.run_job(spec.to_dict())) == "failed"
-    assert "without submit_config or finish" in captured["prompts"][1]
+    assert "without submit_config, request_fix or finish" in captured["prompts"][1]
 
 
-def test_version_request_queues_maintenance(tmp_path, base_cfg, monkeypatch):
+def test_setup_problem_runs_fixer_first(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    rec = {**REC, "kind": "new_release", "parameter": None, "direction": None, "version": "0.15.0",
+           "text": "Sage 0.15.0 is the newest release, but"}
+    spec, _ = to_job(rec, {"sage"})
+    fixer_calls = []
+
+    async def fake_fixer(spec_, problems):
+        fixer_calls.append([p["kind"] for p in problems])
+        ap.setup.add_version("sage", {"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0"})
+        return {"status": "fixed", "report": "added 0.15.0"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    _script(monkeypatch, [finish("success")])
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "done_ok"
+    assert fixer_calls == [["version"]]
+    assert ap.has_version("sage", "0.15.0")
+
+
+def test_unfixable_setup_blocks_without_run_agent(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    rec = {**REC, "module_id": "quant_lfq_DIA_ion_Astral"}  # HYE_Astral is not configured in the fixture
+    spec, _ = to_job(rec, {"sage"})
+
+    async def fake_fixer(spec_, problems):
+        return {"status": "cannot_fix", "report": "not on the data roots, downloads off"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    captured = _script(monkeypatch, [])
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "blocked"
+    assert "prompts" not in captured  # the run agent never started
+    report = (next((ap.state / "jobs").iterdir()) / "REPORT.md").read_text()
+    assert "HYE_Astral is not configured" in report and "downloads off" in report
+
+
+def test_run_agent_can_request_a_fix_and_continue(tmp_path, base_cfg, monkeypatch):
     ap = _autopilot(tmp_path, base_cfg)
 
     async def ask(tools):
-        await tools["request_version"].handler({"version": "0.15.0", "reason": "newest release"})
-        await tools["finish"].handler({"status": "blocked_version", "report": "needs 0.15.0"})
+        await tools["request_fix"].handler({"kind": "other", "details": "image missing"})
 
-    _script(monkeypatch, [ask])
+    async def fake_fixer(spec_, problems):
+        assert problems[0]["details"] == "image missing"
+        return {"status": "fixed", "report": "pulled it"}
+
+    monkeypatch.setattr(ap, "run_fixer", fake_fixer)
+    captured = _script(monkeypatch, [ask, finish("success")])
     spec, _ = to_job(REC, {"sage"})
-    assert asyncio.run(ap.run_job(spec.to_dict())) == "blocked_version"
-    queued = ap.ledger.queued_maintenance()
-    assert [(q["runner"], q["version"]) for q in queued] == [("sage", "0.15.0")]
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "done_ok"
+    assert "pulled it" in captured["prompts"][1]
 
 
 def test_version_gate_and_overlay(tmp_path, base_cfg):
     ap = _autopilot(tmp_path, base_cfg)
     assert not ap.has_version("sage", "0.15.0")
-    ap.add_overlay_version("sage", {"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0", "sage_bin": "/app/sage"})
+    ap.setup.add_version("sage", {"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0", "sage_bin": "/app/sage"})
     assert ap.has_version("sage", "v0.15.0")
 
 
@@ -127,5 +165,41 @@ def test_plan_listing(tmp_path, base_cfg, capsys):
     recs = json.loads((HERE / "sample_recs.json").read_text())
     (ap.state / "plan.json").write_text(json.dumps({"recommendations": recs}))
     specs, skipped = ap.candidate_jobs(ap.plan())
-    assert specs and all(s["runner"] == "sage" for s in specs) or not specs
-    assert any("not enabled" in why for _, why in skipped)
+    # Every runner in the config and the selection is a candidate: the fixer can add a version for it.
+    assert specs and {s["runner"] for s in specs} <= set(ap.s["selection"]["runners"])
+    assert any("no ProteoRunners runner" in why for _, why in skipped)  # Spectronaut and friends
+    ap.s["selection"]["runners"] = ["alphadia"]
+    specs, _ = ap.candidate_jobs(ap.plan())
+    assert specs and {s["runner"] for s in specs} == {"alphadia"}
+
+
+def test_run_fixer_wiring_and_cooldown(tmp_path, base_cfg, monkeypatch):
+    import fixer_tools
+
+    ap = _autopilot(tmp_path, base_cfg)
+    ap.s["fixer"]["data_roots"] = [str(tmp_path)]
+    seen = {}
+
+    def fake_build_server(ctx):
+        seen["ctx"] = ctx
+        seen["tools"] = {t.name: t for t in fixer_tools.build_tools(ctx)}
+        return fixer_tools.create_sdk_mcp_server(name="fix", tools=list(seen["tools"].values()))
+
+    monkeypatch.setattr(fixer_tools, "build_server", fake_build_server)
+    calls = []
+
+    async def fake_session(prompt, options, transcript):
+        calls.append(options.allowed_tools)
+        await seen["tools"]["finish"].handler({"status": "cannot_fix", "report": "no such image"})
+        return SessionResult(session_id="f", subtype="success", cost_usd=0.05, turns=2, final_text="")
+
+    monkeypatch.setattr(agents, "run_session", fake_session)
+    spec, _ = to_job(REC, {"sage"})
+    problems = [{"kind": "version", "runner": "sage", "dataset": spec.dataset, "version": "9.9", "details": "x"}]
+    out = asyncio.run(ap.run_fixer(spec.to_dict(), problems))
+    assert out["status"] == "cannot_fix"
+    assert "mcp__fix__*" in calls[0] and not any(t.startswith(("Bash", "Edit")) for t in calls[0])
+    assert seen["ctx"].data_roots == [tmp_path] and seen["ctx"].allow_downloads is False
+
+    again = asyncio.run(ap.run_fixer(spec.to_dict(), problems))  # within cooldown: no second agent session
+    assert len(calls) == 1 and "Tried before" in again["report"]

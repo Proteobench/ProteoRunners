@@ -96,12 +96,14 @@ def test_baseline_translation():
         "min_fragment_mz": 150,
         "variable_mods": "Oxidation (M)",
         "semi_enzymatic": False,
+        "enzyme": "Trypsin/P",
     })
     assert params == {
         "fragment_mass_tolerance_ppm": 15.0,
         "missed_cleavages": 2,
         "match_between_runs": True,
         "precursor_mz_range": [380.0, 980.0],
+        "enzyme": "trypsin/p",
     }
     assert any("0.5 Da" in n for n in notes)
     assert any("variable_mods" in n for n in notes)
@@ -115,3 +117,10 @@ def test_key_is_stable_and_distinct():
     idents = {(r["kind"], r["module_id"], r["tool"], r["parameter"], r["direction"], target_version(r))
               for r in RECS if to_job(r, ALL_RUNNERS)[0]}
     assert len(set(keys)) == len(idents)
+
+
+def test_enzyme_translation():
+    assert baseline_search_params({"enzyme": "no-cleave"})[0] == {"enzyme": "no-cleave"}
+    assert baseline_search_params({"enzyme": "Lys-C"})[0] == {"enzyme": "lysc"}
+    params, notes = baseline_search_params({"enzyme": "Trypsin (semi)"})
+    assert params == {} and "closest" in notes[0]

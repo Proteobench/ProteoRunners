@@ -32,13 +32,37 @@ def load_yaml(path: Path) -> dict:
 
 
 def merged_versions(base_cfg: dict, overlay: dict, runner: str) -> list[dict]:
-    """Version entries of a tool: the base config's plus those the maintenance agent added."""
+    """Version entries of a tool: the base config's plus those the fixer added locally."""
     versions = list(((base_cfg.get("tools") or {}).get(runner) or {}).get("versions") or [])
     known = {str(v.get("id")) for v in versions}
-    for v in overlay.get(runner, []):
+    for v in ((overlay or {}).get("versions") or {}).get(runner, []):
         if str(v.get("id")) not in known:
             versions.append(v)
     return versions
+
+
+def merged_datasets(base_cfg: dict, overlay: dict) -> dict:
+    """Datasets: the base config's, with the fixer's local entries on top.
+
+    The fixer only registers a dataset when the base config has no usable entry for it,
+    so an overlay entry always wins.
+    """
+    datasets = copy.deepcopy(base_cfg.get("datasets") or {})
+    datasets.update(copy.deepcopy((overlay or {}).get("datasets") or {}))
+    return datasets
+
+
+def dataset_problem(base_cfg: dict, overlay: dict, dataset: str) -> str | None:
+    """Why a dataset can't be used as configured, or None when it can."""
+    entry = merged_datasets(base_cfg, overlay).get(dataset)
+    if not entry:
+        return f"dataset {dataset} is not configured"
+    path, fasta = Path(str(entry.get("path", ""))), Path(str(entry.get("fasta", "")))
+    if "CHANGE_ME" in str(path) or not path.is_dir() or not any(path.iterdir()):
+        return f"dataset {dataset}: folder {path} is missing or empty"
+    if "CHANGE_ME" in str(fasta) or not fasta.is_file():
+        return f"dataset {dataset}: FASTA {fasta} is missing"
+    return None
 
 
 def build_job_config(
@@ -61,9 +85,9 @@ def build_job_config(
     ver = next((v for v in versions if str(v.get("id")) == str(version_id)), None)
     if ver is None:
         errors.append(f"version {version_id!r} is not configured for {runner}; known: {[str(v.get('id')) for v in versions]}")
-    datasets = base_cfg.get("datasets") or {}
+    datasets = merged_datasets(base_cfg, overlay)
     if dataset not in datasets:
-        errors.append(f"dataset {dataset!r} is not in the base config")
+        errors.append(f"dataset {dataset!r} is not configured (neither in your config.yaml nor added by the fixer)")
     if errors:
         return {}, errors
 

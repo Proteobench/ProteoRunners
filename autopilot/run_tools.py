@@ -15,10 +15,10 @@ from pathlib import Path
 import yaml
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from jobconfig import ALLOWED_OVERRIDES, build_job_config, dry_run_command, merged_versions, validate
+from jobconfig import ALLOWED_OVERRIDES, build_job_config, dry_run_command, merged_datasets, merged_versions, validate
 
 SERVER = "job"
-FINISH_STATES = {"success", "flagged", "failed", "not_runnable", "blocked_version"}
+FINISH_STATES = {"success", "flagged", "failed", "not_runnable", "blocked"}
 
 
 @dataclass
@@ -31,7 +31,7 @@ class JobContext:
     attempts_used: int = 0
     pending: dict | None = None  # config the agent submitted, for the orchestrator to run
     outcome: dict | None = None  # set by finish()
-    version_requests: list = field(default_factory=list)
+    fix_requests: list = field(default_factory=list)  # setup problems for the fixer agent
 
     @property
     def config_path(self) -> Path:
@@ -91,7 +91,7 @@ def build_tools(ctx: JobContext) -> list:
             "suggestion": spec["rec"],
             "module_id": spec["module_id"],
             "dataset": spec["dataset"],
-            "dataset_config": (ctx.base_cfg.get("datasets") or {}).get(spec["dataset"]),
+            "dataset_config": merged_datasets(ctx.base_cfg, ctx.overlay).get(spec["dataset"]),
             "tool": spec["tool"],
             "runner": spec["runner"],
             "target_version": spec.get("target_version"),
@@ -125,15 +125,22 @@ def build_tools(ctx: JobContext) -> list:
         ctx.pending = {**args, "config": cfg}
         return _text("Queued. End your turn now; you will be resumed when the run and the check are done.")
 
-    @tool("request_version", "Ask for a tool version that is not configured yet. A separate maintenance "
-          "agent adds it to ProteoRunners (and opens a PR). Then call finish(status='blocked_version').",
-          {"version": str, "reason": str})
-    async def request_version(args):
-        ctx.version_requests.append({"runner": spec["runner"], "version": args["version"], "reason": args["reason"]})
-        return _text(f"Requested {spec['runner']} {args['version']}. Now call finish(status='blocked_version').")
+    @tool("request_fix", "Hand a setup problem to the fixer agent: dataset not configured or files/FASTA "
+          "missing, tool version not configured, image missing. It repairs the local setup; then you are "
+          "resumed with its report and can continue. End your turn right after calling this.",
+          {"type": "object",
+           "properties": {"kind": {"type": "string", "enum": ["dataset", "version", "other"]},
+                          "version": {"type": "string", "description": "for kind=version: the version needed"},
+                          "details": {"type": "string", "description": "the exact error and what you need"}},
+           "required": ["kind", "details"]})
+    async def request_fix(args):
+        ctx.fix_requests.append({"kind": args["kind"], "runner": spec["runner"], "dataset": spec["dataset"],
+                                 "version": args.get("version"), "details": args["details"]})
+        return _text("Queued for the fixer. End your turn now; you will be resumed with its report.")
 
     @tool("finish", "End the job. status: success (ran, check ok), flagged (ran, but the check or your own "
-          "review found something a person should look at), failed, not_runnable, blocked_version. "
+          "review found something a person should look at), failed, not_runnable (the suggestion itself can't be "
+          "run with ProteoRunners), blocked (a setup problem the fixer could not solve). "
           "report: markdown for the reviewer: what was run, value chosen and why, result vs baseline, caveats.",
           {"type": "object",
            "properties": {"status": {"type": "string", "enum": sorted(FINISH_STATES)},
@@ -144,7 +151,7 @@ def build_tools(ctx: JobContext) -> list:
         (ctx.job_dir / "REPORT.md").write_text(args["report"])
         return _text("Recorded. End your turn.")
 
-    tools = [get_brief, preview_config, submit_config, request_version, finish]
+    tools = [get_brief, preview_config, submit_config, request_fix, finish]
     return tools
 
 

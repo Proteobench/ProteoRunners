@@ -2,12 +2,13 @@
 
     python autopilot/orchestrator.py --config autopilot.yaml plan        # what would run, no agents
     python autopilot/orchestrator.py --config autopilot.yaml cycle       # one full cycle
-    python autopilot/orchestrator.py --config autopilot.yaml run-one KEY # one suggestion by ledger key
+    python autopilot/orchestrator.py --config autopilot.yaml run-one KEY # one suggestion by its key
     python autopilot/orchestrator.py --config autopilot.yaml status
 
 A cycle: fetch suggestions (ProteoBench recommender) -> map them to ProteoRunners jobs ->
-add missing tool versions (maintenance agent, opens PRs) -> run jobs (run agent) ->
-check each result with ProteoBench locally -> leave a review folder per job.
+for each job: fix the local setup if something is missing (fixer agent) -> run it (run agent,
+which can call the fixer again) -> check the result with ProteoBench locally -> leave a
+review folder. Optionally, offer tool versions the fixer added back to ProteoRunners as PRs.
 Nothing is ever submitted to ProteoBench.
 """
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import subprocess
 import sys
@@ -28,21 +30,25 @@ HERE = Path(__file__).resolve().parent
 RUNNERS_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
-from jobconfig import load_yaml, merged_versions  # noqa: E402
+from jobconfig import dataset_problem, load_yaml, merged_versions  # noqa: E402
 from ledger import Ledger  # noqa: E402
 from mapping import PARAM_TO_SEARCH_PARAM, to_job  # noqa: E402
+from overlay import LocalSetup  # noqa: E402
 
 DEFAULTS = {
     "model_run": "claude-sonnet-5-5",
+    "model_fix": "claude-sonnet-5-5",
     "model_maintenance": "claude-opus-5-5",
     "plan_max_age_hours": 20,
     "selection": {"kinds": ["vary_parameter", "new_release", "new_version", "thin_tool", "missing_tool"],
                   "modules": [], "runners": ["sage", "alphadia", "diann", "maxquant", "fragpipe"]},
     "limits": {"jobs_per_cycle": 3, "maintenance_per_cycle": 1, "run_attempts": 3, "run_timeout_hours": 12,
                "agent_max_turns": 60, "agent_budget_usd": 3.0, "daily_budget_usd": 25.0, "cooldown_days": 30,
-               "threads_per_job": None},
-    "maintenance": {"enabled": False, "repo": "Proteobench/ProteoRunners", "github_token_file": None,
-                    "base_branch": "main", "preflight_dataset": {}},
+               "fixes_per_job": 2, "threads_per_job": None},
+    "fixer": {"enabled": True, "data_roots": [], "data_dir": None, "allow_downloads": False},
+    # Optional: offer tool versions the fixer added locally back to ProteoRunners as pull requests.
+    "maintenance": {"open_prs": False, "repo": "Proteobench/ProteoRunners", "github_token_file": None,
+                    "base_branch": "main"},
 }
 
 
@@ -57,7 +63,15 @@ def load_settings(path: Path) -> dict:
         if not s.get(req):
             raise SystemExit(f"{path}: '{req}' is required")
     s["state_dir"] = Path(s["state_dir"]).expanduser()
+    # Older settings files used maintenance.enabled for PRs.
+    if s["maintenance"].get("enabled") and "open_prs" not in (yaml.safe_load(path.read_text()) or {}).get("maintenance", {}):
+        s["maintenance"]["open_prs"] = True
     return s
+
+
+def problem_key(problems: list[dict]) -> str:
+    ident = sorted((p.get("kind"), p.get("runner"), p.get("dataset"), p.get("version")) for p in problems)
+    return hashlib.sha1(json.dumps(ident).encode()).hexdigest()[:12]
 
 
 class Autopilot:
@@ -68,7 +82,7 @@ class Autopilot:
         self.ledger = Ledger(self.state / "ledger.sqlite")
         self.base_cfg_path = Path(settings["proteorunners_config"]).expanduser()
         self.base_cfg = load_yaml(self.base_cfg_path)
-        self.overlay_path = self.state / "versions_overlay.yaml"
+        self.setup = LocalSetup(self.state / "local_setup.yaml")
         self.log_lines: list[str] = []
 
     # ------------------------------------------------------------------ helpers
@@ -79,21 +93,12 @@ class Autopilot:
 
     @property
     def overlay(self) -> dict:
-        return load_yaml(self.overlay_path) if self.overlay_path.exists() else {}
-
-    def add_overlay_version(self, runner: str, entry: dict) -> None:
-        ov = self.overlay
-        ov.setdefault(runner, [])
-        if all(str(e.get("id")) != str(entry["id"]) for e in ov[runner]):
-            ov[runner].append({**entry, "enabled": True})
-        self.overlay_path.write_text(yaml.safe_dump(ov, sort_keys=False))
+        return self.setup.load()
 
     def enabled_runners(self) -> set[str]:
-        """Runners in the selection with at least one enabled version (base config or overlay)."""
+        """Runners in the selection that appear in the config (the fixer can add versions to them)."""
         tools = self.base_cfg.get("tools") or {}
-        wanted = set(self.s["selection"]["runners"])
-        return {t for t in tools if t in wanted
-                and any(v.get("enabled") for v in merged_versions(self.base_cfg, self.overlay, t))}
+        return {t for t in tools if t in set(self.s["selection"]["runners"])}
 
     def has_version(self, runner: str, version: str) -> bool:
         ids = {str(v.get("id")).lstrip("vV") for v in merged_versions(self.base_cfg, self.overlay, runner)}
@@ -101,6 +106,22 @@ class Autopilot:
 
     def budget_left(self) -> float:
         return self.s["limits"]["daily_budget_usd"] - self.ledger.spent_today()
+
+    def setup_problems(self, spec: dict) -> list[dict]:
+        """What in the local setup keeps this job from running, before any agent looks at it."""
+        problems = []
+        base = {"runner": spec["runner"], "dataset": spec["dataset"]}
+        why = dataset_problem(self.base_cfg, self.overlay, spec["dataset"])
+        if why:
+            problems.append({**base, "kind": "dataset", "version": None, "details": why})
+        v = spec.get("target_version")
+        if v and not self.has_version(spec["runner"], v):
+            problems.append({**base, "kind": "version", "version": v,
+                             "details": f"{spec['tool']} {v} is not configured (suggestion: {spec['rec']['text']})"})
+        if not v and not any(e.get("enabled") for e in merged_versions(self.base_cfg, self.overlay, spec["runner"])):
+            problems.append({**base, "kind": "version", "version": None,
+                             "details": f"no enabled {spec['tool']} version is configured"})
+        return problems
 
     # ------------------------------------------------------------------ plan
     def plan(self, refresh: bool = False) -> list[dict]:
@@ -130,7 +151,49 @@ class Autopilot:
             runnable.append(spec.to_dict())
         return runnable, skipped
 
-    # ------------------------------------------------------------------ maintenance
+    # ------------------------------------------------------------------ fixer
+    async def run_fixer(self, spec: dict, problems: list[dict]) -> dict:
+        """Let the fixer agent repair the local setup. Returns {status, report}."""
+        from agents import fix_agent_options, run_session
+        from fixer_tools import FixContext, build_server
+
+        f = self.s["fixer"]
+        key = problem_key(problems)
+        if not f["enabled"]:
+            return {"status": "cannot_fix", "report": "The fixer is switched off (fixer.enabled: false)."}
+        recent = self.ledger.fix(key)
+        if recent and recent["status"] == "cannot_fix" and \
+                time.time() - recent["updated"] < self.s["limits"]["cooldown_days"] * 86400:
+            return {"status": "cannot_fix", "report": f"Tried before and could not fix:\n\n{recent['report']}"}
+        if self.budget_left() <= 0:
+            return {"status": "cannot_fix", "report": "Daily budget used up."}
+
+        workdir = self.state / "fixes" / f"{dt.datetime.now():%Y-%m-%d_%H%M}_{key}"
+        workdir.mkdir(parents=True, exist_ok=True)
+        data_dir = Path(f["data_dir"]).expanduser() if f.get("data_dir") else self.state / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        ctx = FixContext(problems=problems, runner=spec["runner"], dataset=spec["dataset"], base_cfg=self.base_cfg,
+                         setup=self.setup, data_roots=[Path(r).expanduser() for r in f.get("data_roots") or []],
+                         data_dir=data_dir, allow_downloads=bool(f.get("allow_downloads")), workdir=workdir)
+        self.log(f"fixer: {'; '.join(p['details'] for p in problems)}")
+        lim = self.s["limits"]
+        opts = fix_agent_options(workdir, build_server(ctx), self.s["model_fix"], lim["agent_max_turns"],
+                                 min(lim["agent_budget_usd"], self.budget_left()))
+        res = await run_session("Start with get_task.", opts, workdir / "transcript.jsonl")
+        self.ledger.add_spend(res.cost_usd)
+        outcome = ctx.outcome or {"status": "cannot_fix",
+                                  "report": f"The fixer stopped ({res.subtype}) without finishing.\n\n{res.final_text}"}
+        self.ledger.record_fix(key, spec["key"], problems, outcome["status"], outcome["report"], res.cost_usd)
+        for item in ctx.fixed:
+            if "version" in item and self.s["maintenance"]["open_prs"]:
+                v = item["version"]
+                if self.ledger.request_version(spec["runner"], str(v["id"]), "added locally by the fixer",
+                                               dataset=spec["dataset"]):
+                    self.log(f"queued a ProteoRunners PR for {spec['runner']} {v['id']}")
+        self.log(f"fixer: {outcome['status']} (${res.cost_usd:.2f}) -> {workdir / 'REPORT.md'}")
+        return outcome
+
+    # ------------------------------------------------------------------ optional PRs
     async def run_maintenance(self, task) -> None:
         from agents import maint_agent_options, run_session
         from maint_tools import MaintContext, build_server
@@ -141,14 +204,20 @@ class Autopilot:
         workdir = self.state / "maintenance" / f"{dt.date.today()}_{runner}_{version}"
         worktree = workdir / "ProteoRunners"
         workdir.mkdir(parents=True, exist_ok=True)
-        self.log(f"maintenance: add {runner} {version} (worktree {worktree})")
+        self.log(f"PR: add {runner} {version} to ProteoRunners (worktree {worktree})")
         subprocess.run(["git", "-C", str(RUNNERS_ROOT), "fetch", "origin", m["base_branch"]], check=True)
         subprocess.run(["git", "-C", str(RUNNERS_ROOT), "worktree", "add", "-B", branch, str(worktree),
                         f"origin/{m['base_branch']}"], check=True)
+        # The base config for preflight: yours, plus what the fixer added locally.
+        merged_cfg = workdir / "config_for_preflight.yaml"
+        cfg = json.loads(json.dumps(self.base_cfg))
+        ov = self.overlay
+        cfg.setdefault("datasets", {}).update(ov["datasets"])
+        merged_cfg.write_text(yaml.safe_dump(cfg))
         ctx = MaintContext(
             runner=runner, version=version, reason=task["reason"], worktree=worktree, branch=branch,
-            repo_slug=m["repo"], token_file=Path(m["github_token_file"]), base_cfg_path=self.base_cfg_path,
-            dataset_for_preflight=(m.get("preflight_dataset") or {}).get(runner),
+            repo_slug=m["repo"], token_file=Path(m["github_token_file"]), base_cfg_path=merged_cfg,
+            dataset_for_preflight=task["dataset"] if "dataset" in task.keys() else None,
         )
         self.ledger.update_maintenance(key, status="running")
         lim = self.s["limits"]
@@ -158,11 +227,9 @@ class Autopilot:
         self.ledger.add_spend(res.cost_usd)
         outcome = ctx.outcome or {"status": "failed", "report": f"ended without finish(): {res.subtype}\n{res.final_text}"}
         (workdir / "REPORT.md").write_text(outcome["report"])
-        if ctx.pr_url and ctx.new_entry:
-            self.add_overlay_version(runner, ctx.new_entry)
         self.ledger.update_maintenance(key, status=outcome["status"], pr_url=ctx.pr_url, summary=outcome["report"][:2000],
                                        cost_usd=res.cost_usd)
-        self.log(f"maintenance {key}: {outcome['status']} {ctx.pr_url or ''} (${res.cost_usd:.2f})")
+        self.log(f"PR {key}: {outcome['status']} {ctx.pr_url or ''} (${res.cost_usd:.2f})")
 
     # ------------------------------------------------------------------ one job
     def _run_proteorunners(self, ctx, timeout_h: float) -> dict:
@@ -209,6 +276,12 @@ class Autopilot:
             report.setdefault("warnings", []).append(f"wanted version {target}, the output reports {got}")
         return report
 
+    def _finish_job(self, spec: dict, job_dir: Path, status: str, report: str, cost: float) -> str:
+        (job_dir / "REPORT.md").write_text(report)
+        self.ledger.upsert_job(spec["key"], spec, status, summary=report[:4000], cost_usd=cost)
+        self.log(f"job {spec['key']}: {status} (${cost:.2f}) -> {job_dir / 'REPORT.md'}")
+        return status
+
     async def run_job(self, spec: dict) -> str:
         from agents import run_agent_options, run_session
         from run_tools import JobContext, build_server
@@ -218,14 +291,27 @@ class Autopilot:
         job_dir = self.state / "jobs" / f"{dt.date.today()}_{key}_{spec['module_id']}_{spec['runner']}"
         job_dir.mkdir(parents=True, exist_ok=True)
         (job_dir / "spec.json").write_text(json.dumps(spec, indent=2, default=str))
-        ctx = JobContext(spec=spec, job_dir=job_dir, base_cfg=self.base_cfg, overlay=self.overlay,
-                         max_attempts=lim["run_attempts"])
         self.ledger.upsert_job(key, spec, "running", job_dir=str(job_dir))
         self.log(f"job {key}: {spec['rec']['kind']} {spec['tool']} on {spec['module_id']}")
+        cost, fixes_used = 0.0, 0
 
+        # 1. Setup problems we can see without an agent: fix them first.
+        problems = self.setup_problems(spec)
+        if problems:
+            fix = await self.run_fixer(spec, problems)
+            fixes_used += 1
+            problems = self.setup_problems(spec)
+            if problems:
+                report = ("# Blocked: local setup\n\n" + "\n".join(f"- {p['details']}" for p in problems)
+                          + f"\n\n## Fixer report ({fix['status']})\n\n{fix['report']}")
+                return self._finish_job(spec, job_dir, "blocked", report, cost)
+
+        # 2. The run agent, resumed after each docker run or fix.
+        ctx = JobContext(spec=spec, job_dir=job_dir, base_cfg=self.base_cfg, overlay=self.overlay,
+                         max_attempts=lim["run_attempts"])
         server = build_server(ctx)
         transcript = job_dir / "transcript.jsonl"
-        prompt, session, cost, nudged = "Start with get_brief.", None, 0.0, False
+        prompt, session, nudged = "Start with get_brief.", None, False
         while True:
             if cost >= lim["agent_budget_usd"] or self.budget_left() <= 0:
                 ctx.outcome = ctx.outcome or {"status": "failed", "report": "Stopped: budget used up."}
@@ -237,6 +323,18 @@ class Autopilot:
             self.ledger.add_spend(res.cost_usd)
             if ctx.outcome:
                 break
+            if ctx.fix_requests:
+                requests, ctx.fix_requests = ctx.fix_requests, []
+                if fixes_used >= lim["fixes_per_job"]:
+                    prompt = ("No more fixes are allowed for this job. Finish with `blocked` and describe what "
+                              "is still missing.")
+                    continue
+                fix = await self.run_fixer(spec, requests)
+                fixes_used += 1
+                ctx.overlay = self.overlay  # pick up what the fixer registered
+                prompt = (f"The fixer finished with status **{fix['status']}**. Its report:\n\n{fix['report']}\n\n"
+                          "Continue: call get_brief again if the setup changed, then preview and submit, or finish.")
+                continue
             if ctx.pending:
                 ctx.attempts_used += 1
                 self.ledger.bump_attempts(key)
@@ -251,67 +349,41 @@ class Autopilot:
                     f"```json\n{json.dumps(run, indent=2)[:6000]}\n```\n\n"
                     + (f"ProteoBench local check:\n```json\n{json.dumps(check, indent=2)[:6000]}\n```\n"
                        if check else "No check: the run did not succeed.\n")
-                    + "Decide: fix and submit_config again, or finish."
+                    + "Decide: fix and submit_config again, request_fix for a setup problem, or finish."
                 )
                 continue
-            if ctx.version_requests:
-                ctx.outcome = {"status": "blocked_version", "report": res.final_text}
-                break
             if nudged or res.subtype != "success":
-                ctx.outcome = {"status": "failed", "report": f"Agent stopped ({res.subtype}) without finishing.\n\n{res.final_text}"}
+                ctx.outcome = {"status": "failed",
+                               "report": f"Agent stopped ({res.subtype}) without finishing.\n\n{res.final_text}"}
                 break
-            prompt, nudged = "You ended your turn without submit_config or finish. Do one of them now.", True
+            prompt, nudged = "You ended your turn without submit_config, request_fix or finish. Do one of them now.", True
 
-        for req in ctx.version_requests:
-            if self.ledger.request_version(req["runner"], req["version"], req["reason"]):
-                self.log(f"queued maintenance: {req['runner']} {req['version']}")
         status = {"success": "done_ok", "flagged": "done_flagged", "failed": "failed",
-                  "not_runnable": "not_runnable", "blocked_version": "blocked_version"}[ctx.outcome["status"]]
-        (job_dir / "REPORT.md").write_text(ctx.outcome["report"])
-        self.ledger.upsert_job(key, spec, status, summary=ctx.outcome["report"][:4000], cost_usd=cost)
-        self.log(f"job {key}: {status} (${cost:.2f}) -> {job_dir / 'REPORT.md'}")
-        return status
+                  "not_runnable": "not_runnable", "blocked": "blocked"}[ctx.outcome["status"]]
+        return self._finish_job(spec, job_dir, status, ctx.outcome["report"], cost)
 
     # ------------------------------------------------------------------ cycle
     async def cycle(self, refresh: bool = False) -> None:
         lim = self.s["limits"]
         specs, _ = self.candidate_jobs(self.plan(refresh))
 
-        # 1. Version gate: suggestions that need a version ProteoRunners does not have yet.
-        ready = []
-        for spec in specs:
-            if not self.ledger.should_run(spec["key"], lim["cooldown_days"]):
-                continue
-            v = spec.get("target_version")
-            if v and not self.has_version(spec["runner"], v):
-                if self.s["maintenance"]["enabled"]:
-                    self.ledger.request_version(spec["runner"], v, spec["rec"]["text"])
-                self.ledger.upsert_job(spec["key"], spec, "blocked_version")
-                continue
-            ready.append(spec)
-
-        # 2. Maintenance: add missing versions (each opens a PR).
-        if self.s["maintenance"]["enabled"]:
-            for task in self.ledger.queued_maintenance()[: lim["maintenance_per_cycle"]]:
-                if self.budget_left() <= 0:
-                    break
-                await self.run_maintenance(task)
-            for spec in specs:  # versions added just now unblock their jobs in this cycle
-                v = spec.get("target_version")
-                if v and spec not in ready and self.has_version(spec["runner"], v) \
-                        and self.ledger.should_run(spec["key"], lim["cooldown_days"]):
-                    ready.append(spec)
-
-        # 3. Jobs: highest weight first, at most one per (module, tool) per cycle.
+        # Jobs: highest weight first, at most one per (module, tool) per cycle. Each job fixes its own setup.
         seen, done = set(), 0
-        for spec in ready:
+        for spec in specs:
             if done >= lim["jobs_per_cycle"] or self.budget_left() <= 0:
                 break
-            if (spec["module_id"], spec["tool"]) in seen:
+            if (spec["module_id"], spec["tool"]) in seen or not self.ledger.should_run(spec["key"], lim["cooldown_days"]):
                 continue
             seen.add((spec["module_id"], spec["tool"]))
             await self.run_job(spec)
             done += 1
+
+        # Optional: contribute versions the fixer added back to ProteoRunners.
+        if self.s["maintenance"]["open_prs"]:
+            for task in self.ledger.queued_maintenance()[: lim["maintenance_per_cycle"]]:
+                if self.budget_left() <= 0:
+                    break
+                await self.run_maintenance(task)
         self.write_cycle_summary()
 
     def write_cycle_summary(self) -> None:
@@ -339,13 +411,15 @@ def main(argv=None) -> None:
     if args.cmd == "plan":
         specs, skipped = ap.candidate_jobs(ap.plan(args.refresh))
         for s in specs:
-            have = "" if not s["target_version"] or ap.has_version(s["runner"], s["target_version"]) else "  [needs version]"
-            print(f"{s['key']}  w={s['rec']['weight']:<4} {s['rec']['kind']:<15} {s['module_id']:<36} {s['tool']}{have}")
+            needs = [pr["kind"] for pr in ap.setup_problems(s)]
+            tag = f"  [fixer: {', '.join(needs)}]" if needs else ""
+            print(f"{s['key']}  w={s['rec']['weight']:<4} {s['rec']['kind']:<15} {s['module_id']:<36} {s['tool']}{tag}")
             print(f"              {s['rec']['text'][:150]}")
         reasons: dict[str, int] = {}
         for _, why in skipped:
             reasons[why] = reasons.get(why, 0) + 1
-        print(f"\n{len(specs)} runnable, {len(skipped)} skipped:")
+        print(f"\n{len(specs)} runnable ([fixer: ...] = the fixer sets up the dataset or version first), "
+              f"{len(skipped)} skipped:")
         for why, n in sorted(reasons.items(), key=lambda x: -x[1]):
             print(f"  {n:4d}  {why}")
     elif args.cmd == "cycle":
@@ -359,8 +433,10 @@ def main(argv=None) -> None:
     elif args.cmd == "status":
         for row in ap.ledger.db.execute("SELECT status, COUNT(*) n, SUM(cost_usd) c FROM jobs GROUP BY status"):
             print(f"jobs {row['status']:<16} {row['n']:4d}  ${row['c'] or 0:.2f}")
-        for row in ap.ledger.db.execute("SELECT key, status, pr_url FROM maintenance ORDER BY updated DESC LIMIT 20"):
-            print(f"maintenance {row['key']:<24} {row['status']:<12} {row['pr_url'] or ''}")
+        for row in ap.ledger.db.execute("SELECT key, status, problems FROM fixes ORDER BY updated DESC LIMIT 10"):
+            print(f"fix  {row['key']}  {row['status']:<12} {row['problems'][:100]}")
+        for row in ap.ledger.db.execute("SELECT key, status, pr_url FROM maintenance ORDER BY updated DESC LIMIT 10"):
+            print(f"PR   {row['key']:<24} {row['status']:<12} {row['pr_url'] or ''}")
         print(f"spent today: ${ap.ledger.spent_today():.2f}")
 
 

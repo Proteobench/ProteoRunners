@@ -52,7 +52,7 @@ def test_rejects_unknown_override_and_version(base_cfg, tmp_path):
 
 
 def test_overlay_version_and_extra_args(base_cfg, tmp_path):
-    overlay = {"sage": [{"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0", "sage_bin": "/app/sage"}]}
+    overlay = {"versions": {"sage": [{"id": "0.15.0", "image": "ghcr.io/lazear/sage:v0.15.0", "sage_bin": "/app/sage"}]}}
     cfg, errors = build_job_config(base_cfg, overlay, "sage", "HYE_DDA_Orbitrap", "0.15.0",
                                    {"fragment_mass_tolerance_ppm": 15}, "--annotate-matches", tmp_path / "out")
     assert errors == []

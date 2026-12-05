@@ -14,7 +14,12 @@ proteobench_python: /srv/proteobench/venvs/proteobench/bin/python
 # runners_python: /srv/proteobench/venvs/autopilot/bin/python
 
 # Ledger, plan cache, per-job review folders, maintenance worktrees, cycle summaries.
+# Keep this on a local disk (the ledger is SQLite, which doesn't lock reliably over sshfs/NFS).
 state_dir: /srv/proteobench/autopilot
+
+# Where tool outputs go (one subfolder per job). Default: inside each job folder under state_dir.
+# Can be a writable network mount; the autopilot checks it responds before starting a job.
+# results_dir: /mnt/thestral_rw/results
 
 model_run: claude-sonnet-5-5          # run agent: config choices and failure diagnosis
 model_fix: claude-sonnet-5-5          # fixer agent: finds datasets, adds tool versions locally

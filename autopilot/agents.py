@@ -40,8 +40,10 @@ class SessionResult:
     final_text: str
 
 
-def run_agent_options(job_dir: Path, server, model: str, max_turns: int, budget: float, resume: str | None):
+def run_agent_options(job_dir: Path, server, model: str, max_turns: int, budget: float, resume: str | None,
+                      extra_dirs: list[Path] | None = None):
     return ClaudeAgentOptions(
+        add_dirs=[str(d) for d in extra_dirs or []],  # e.g. a results folder outside the job folder: readable
         system_prompt=(PROMPTS / "run_job.md").read_text(),
         model=model,
         cwd=str(job_dir),

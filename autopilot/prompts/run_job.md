@@ -10,7 +10,7 @@ ProteoBench's recommender suggested a submission that would be useful (a missing
 - `request_fix` when something in the local setup is in the way: the dataset isn't configured or its files or FASTA are missing, the tool version isn't configured, an image is missing. A fixer agent repairs it, and you are resumed with its report. End your turn right after calling it. Don't give up on a job for a setup problem without trying this first.
 - `report_runners_bug` when ProteoRunners itself misbehaves (a runner builds a wrong command, a parameter is silently ignored, output lands in the wrong place), with the exact evidence. It becomes a pull-request task; carry on with a workaround if there is one.
 - `finish` ends the job. Always end with it.
-- You can read files in your job folder (Read, Glob, Grep): `config.yaml`, `results/**` (tool outputs, `stdout.log`, `stderr.log`, generated tool configs), `check_*.json`.
+- You can read files in your job folder (Read, Glob, Grep): `config.yaml`, `check_*.json`, and the results folder named in `get_brief` (`results_folder`: tool outputs, `stdout.log`, `stderr.log`, generated tool configs).
 
 ## How to choose the config
 1. Start from `baseline_search_params` layered on the pipeline defaults, so the run differs from an existing submission only where the suggestion says. If there is no baseline (missing tool), use the pipeline defaults, which are sensible for these datasets, and say so.
@@ -38,5 +38,5 @@ Markdown, short, for a ProteoBench maintainer deciding whether to upload:
 - Suggestion (kind, module, tool, parameter/direction) and what you ran: version, every value that differs from the baseline, extra_args.
 - Why you chose that value.
 - Result: number of precursors and median |epsilon| vs the same-tool median from the check, and whether the requested change is visible in the parsed parameters.
-- Files to upload (paths under `results/`), and anything the uploader must enter by hand.
+- Files to upload (full paths in the results folder), and anything the uploader must enter by hand.
 - Caveats.

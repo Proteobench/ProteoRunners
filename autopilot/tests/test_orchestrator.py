@@ -317,3 +317,32 @@ def test_pr_branch_does_not_clash_with_an_autopilot_branch(tmp_path):
     b = orchestrator.pr_branch("bug", "bug:fd7fe1abcd", "setup.nf ignores --download_datasets when no tool is set up")
     assert not b.startswith("autopilot/") and "--" not in b
     assert run("worktree", "add", "-b", b, str(tmp_path / "wt"), "main").returncode == 0
+
+
+def test_results_dir_elsewhere(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    ap.s["results_dir"] = str(tmp_path / "remote_results")
+    (tmp_path / "remote_results").mkdir()
+    seen = {}
+
+    async def look(tools):
+        brief = json.loads((await tools["get_brief"].handler({}))["content"][0]["text"])
+        seen["folder"] = brief["results_folder"]
+        await tools["submit_config"].handler({"version_id": "latest", "overrides": {}})
+        seen["cfg"] = yaml.safe_load((next((ap.state / "jobs").iterdir()) / "config.yaml").read_text())
+
+    _script(monkeypatch, [look, finish("success")])
+    monkeypatch.setattr(ap, "_run_proteorunners", lambda ctx, h: {"success": False, "error_msg": "x"})
+    spec, _ = to_job(REC, {"sage"})
+    asyncio.run(ap.run_job(spec.to_dict()))
+    assert seen["folder"].startswith(str(tmp_path / "remote_results"))
+    assert seen["cfg"]["global"]["output_dir"] == seen["folder"]
+
+
+def test_unreachable_results_dir_stops_before_agent(tmp_path, base_cfg, monkeypatch):
+    ap = _autopilot(tmp_path, base_cfg)
+    ap.s["results_dir"] = str(tmp_path / "not_mounted")
+    captured = _script(monkeypatch, [])
+    spec, _ = to_job(REC, {"sage"})
+    assert asyncio.run(ap.run_job(spec.to_dict())) == "failed"
+    assert "prompts" not in captured

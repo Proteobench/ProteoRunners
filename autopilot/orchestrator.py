@@ -42,6 +42,7 @@ DEFAULTS = {
     "model_fix": "claude-sonnet-5-5",
     "model_maintenance": "claude-opus-5-5",
     "plan_max_age_hours": 20,
+    "results_dir": None,  # where job outputs go; default inside each job folder under state_dir
     "selection": {"kinds": ["vary_parameter", "new_release", "new_version", "thin_tool", "missing_tool"],
                   "modules": [], "runners": ["sage", "alphadia", "diann", "maxquant", "fragpipe"]},
     "limits": {"jobs_per_cycle": 3, "maintenance_per_cycle": 1, "run_attempts": 3, "run_timeout_hours": 12,
@@ -361,8 +362,14 @@ class Autopilot:
                 return self._finish_job(spec, job_dir, "blocked", report, cost)
 
         # 2. The run agent, resumed after each docker run or fix.
+        results_root = Path(self.s["results_dir"]).expanduser() if self.s.get("results_dir") else None
+        if results_root and not reachable(results_root):
+            report = (f"# Not started\n\nThe results folder {results_root} does not respond. If it is a network "
+                      "mount (sshfs), it has probably dropped; remount it and run the job again.")
+            return self._finish_job(spec, job_dir, "failed", report, cost)
         ctx = JobContext(spec=spec, job_dir=job_dir, base_cfg=self.base_cfg, overlay=self.overlay,
-                         max_attempts=lim["run_attempts"])
+                         max_attempts=lim["run_attempts"],
+                         results_dir=results_root / job_dir.name if results_root else None)
         server = build_server(ctx)
         transcript = job_dir / "transcript.jsonl"
         prompt, session, nudged = "Start with get_brief.", None, False
@@ -371,7 +378,8 @@ class Autopilot:
                 ctx.outcome = ctx.outcome or {"status": "failed", "report": "Stopped: budget used up."}
                 break
             opts = run_agent_options(job_dir, server, self.s["model_run"], lim["agent_max_turns"],
-                                     lim["agent_budget_usd"] - cost, session)
+                                     lim["agent_budget_usd"] - cost, session,
+                                     extra_dirs=[ctx.results] if results_root else None)
             res = await run_session(prompt, opts, transcript)
             session, cost = res.session_id or session, cost + res.cost_usd
             self.ledger.add_spend(res.cost_usd)
@@ -398,7 +406,7 @@ class Autopilot:
                 self.log(f"job {key}: attempt {ctx.attempts_used}, running {spec['runner']} {ctx.pending['version_id']}")
                 run = self._run_proteorunners(ctx, lim["run_timeout_hours"])
                 (job_dir / f"run_{ctx.attempts_used}.json").write_text(json.dumps(run, indent=2))
-                check = self._check(ctx, ctx.attempts_used, run.get("output_dir") or str(job_dir / "results")) \
+                check = self._check(ctx, ctx.attempts_used, run.get("output_dir") or str(ctx.results)) \
                     if run.get("success") else None
                 ctx.pending = None
                 prompt = (

@@ -31,12 +31,17 @@ class JobContext:
     attempts_used: int = 0
     pending: dict | None = None  # config the agent submitted, for the orchestrator to run
     outcome: dict | None = None  # set by finish()
+    results_dir: Path | None = None  # where the tool writes its output; default <job_dir>/results
     fix_requests: list = field(default_factory=list)  # setup problems for the fixer agent
     bug_reports: list = field(default_factory=list)  # ProteoRunners bugs, for the PR agent
 
     @property
     def config_path(self) -> Path:
         return self.job_dir / "config.yaml"
+
+    @property
+    def results(self) -> Path:
+        return self.results_dir or self.job_dir / "results"
 
 
 def _text(obj) -> dict:
@@ -76,7 +81,7 @@ def build_tools(ctx: JobContext) -> list:
         overrides = args.get("overrides") or {}
         cfg, errors = build_job_config(
             ctx.base_cfg, ctx.overlay, spec["runner"], spec["dataset"], args["version_id"],
-            overrides, args.get("extra_args") or None, ctx.job_dir / "results",
+            overrides, args.get("extra_args") or None, ctx.results,
         )
         if errors:
             return None, errors
@@ -104,6 +109,7 @@ def build_tools(ctx: JobContext) -> list:
             "baseline_submissions": spec["rec"].get("baselines", []),
             "mapping_notes": spec.get("notes", []),
             "attempts_left": ctx.max_attempts - ctx.attempts_used,
+            "results_folder": str(ctx.results),
         })
 
     @tool("preview_config", "Build and validate the job config without running it. Returns ProteoRunners' "

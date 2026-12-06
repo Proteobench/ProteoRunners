@@ -52,6 +52,8 @@ class Ledger:
         row = self.job(key)
         if row is None:
             return True
+        if row["status"] == "skipped":
+            return False  # set by hand with 'skip'
         if row["status"] == "running":
             # A job whose process crashed or was killed stays 'running'; treat it as stale after a day.
             return time.time() - row["updated"] > 86400

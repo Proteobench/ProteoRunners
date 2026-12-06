@@ -346,3 +346,41 @@ def test_unreachable_results_dir_stops_before_agent(tmp_path, base_cfg, monkeypa
     spec, _ = to_job(REC, {"sage"})
     assert asyncio.run(ap.run_job(spec.to_dict())) == "failed"
     assert "prompts" not in captured
+
+
+def test_skip_rules():
+    rule = orchestrator.skipped_by_rule
+    rules = ["alphadia:*timsTOF*", "alphadia:*diaPASEF*", "quant_lfq_DIA_ion_plasma"]
+    assert rule(rules, "alphadia", "quant_lfq_DIA_ion_timsTOF_lowinput") == "alphadia:*timsTOF*"
+    assert rule(rules, "alphadia", "quant_lfq_DIA_ion_diaPASEF") == "alphadia:*diaPASEF*"
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_diaPASEF") is None          # other tools still run
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_plasma") == "quant_lfq_DIA_ion_plasma"  # module rule: any tool
+    assert rule(rules, "alphadia", "quant_lfq_DIA_ion_Astral") is None
+
+
+def test_skip_rules_in_candidates(tmp_path, base_cfg):
+    ap = _autopilot(tmp_path, base_cfg)
+    recs = json.loads((HERE / "sample_recs.json").read_text())
+    (ap.state / "plan.json").write_text(json.dumps({"recommendations": recs}))
+    ap.s["selection"]["runners"] = ["alphadia"]
+    ap.s["selection"]["skip"] = ["alphadia:*diaPASEF*"]
+    specs, skipped = ap.candidate_jobs(ap.plan())
+    assert all("diaPASEF" not in s["module_id"] for s in specs)
+    assert any(why == "selection.skip: alphadia:*diaPASEF*" for _, why in skipped)
+
+
+def test_timeout_stops_containers(tmp_path, base_cfg, monkeypatch):
+    import subprocess as sp
+
+    ap = _autopilot(tmp_path, base_cfg)
+    stopped = []
+    monkeypatch.setattr(orchestrator, "stop_job_containers", lambda d: stopped.append(d) or ["abc"])
+
+    def too_slow(*a, **k):
+        raise sp.TimeoutExpired(cmd="x", timeout=1)
+
+    monkeypatch.setattr(orchestrator.subprocess, "run", too_slow)
+    ctx = type("C", (), {"pending": {"version_id": "latest"}, "spec": {"runner": "sage", "dataset": "d"},
+                         "config_path": tmp_path / "c.yaml", "results": tmp_path / "res"})()
+    out = ap._run_proteorunners(ctx, 0.0001)
+    assert stopped == [tmp_path / "res"] and "1 container(s) stopped" in out["error_msg"]

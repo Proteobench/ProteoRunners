@@ -30,6 +30,12 @@ selection:
   kinds: [vary_parameter, new_release, new_version, thin_tool, missing_tool]
   modules: []                          # empty = every module with a ProteoRunners dataset
   runners: [sage, alphadia, diann, maxquant, fragpipe]
+  # Tool/module combinations not to run on this machine: 'runner:module' or 'module', * wildcards.
+  # E.g. AlphaDIA on timsTOF data is far too slow over a network mount:
+  skip: []
+  #  - "alphadia:*timsTOF*"
+  #  - "alphadia:*diaPASEF*"
+  #  - "alphadia:quant_lfq_DIA_ion_plasma"
 
 limits:
   jobs_per_cycle: 3

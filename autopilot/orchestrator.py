@@ -6,6 +6,7 @@
     python autopilot/orchestrator.py --config autopilot.yaml status
     python autopilot/orchestrator.py --config autopilot.yaml pr [KEY]    # run one queued ProteoRunners PR task
     python autopilot/orchestrator.py --config autopilot.yaml report-bug TITLE DETAILS
+    python autopilot/orchestrator.py --config autopilot.yaml skip KEY      # never run this job (unskip KEY to undo)
 
 A cycle: fetch suggestions (ProteoBench recommender) -> map them to ProteoRunners jobs ->
 for each job: fix the local setup if something is missing (fixer agent) -> run it (run agent,
@@ -44,7 +45,7 @@ DEFAULTS = {
     "plan_max_age_hours": 20,
     "results_dir": None,  # where job outputs go; default inside each job folder under state_dir
     "selection": {"kinds": ["vary_parameter", "new_release", "new_version", "thin_tool", "missing_tool"],
-                  "modules": [], "runners": ["sage", "alphadia", "diann", "maxquant", "fragpipe"]},
+                  "modules": [], "runners": ["sage", "alphadia", "diann", "maxquant", "fragpipe"], "skip": []},
     "limits": {"jobs_per_cycle": 3, "maintenance_per_cycle": 1, "run_attempts": 3, "run_timeout_hours": 12,
                "agent_max_turns": 60, "agent_budget_usd": 3.0, "daily_budget_usd": 25.0, "cooldown_days": 30,
                "fixes_per_job": 2, "threads_per_job": None},
@@ -90,6 +91,35 @@ def pr_branch(kind: str, key: str, title: str = "", runner: str | None = None, v
         slug = re.sub(r"[^a-z0-9]+", "-", (title or "bug").lower()).strip("-")[:40].rstrip("-")
         return f"autopilot-pr/fix-{slug}-{key[4:10]}"
     return f"autopilot-pr/add-{runner}-{version}".replace(" ", "-")
+
+
+def stop_job_containers(results_dir: Path) -> list[str]:
+    """Stop running containers that mount anything under `results_dir` (this job's output).
+    ProteoRunners doesn't name its containers, so they're found by their mounts."""
+    root = str(Path(results_dir).resolve())
+    stopped = []
+    try:
+        ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=30).stdout.split()
+        for cid in ids:
+            mounts = subprocess.run(["docker", "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", cid],
+                                    capture_output=True, text=True, timeout=30).stdout.split()
+            if any(m == root or m.startswith(root + "/") for m in mounts):
+                subprocess.run(["docker", "stop", "-t", "30", cid], capture_output=True, timeout=120)
+                stopped.append(cid)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+    return stopped
+
+
+def skipped_by_rule(rules: list[str], runner: str, module_id: str) -> str | None:
+    """selection.skip entries are 'runner:module' or 'module' patterns with * wildcards."""
+    from fnmatch import fnmatch
+
+    for rule in rules or []:
+        r_runner, _, r_module = rule.rpartition(":")
+        if (not r_runner or fnmatch(runner, r_runner)) and fnmatch(module_id, r_module):
+            return rule
+    return None
 
 
 def problem_key(problems: list[dict]) -> str:
@@ -182,6 +212,10 @@ class Autopilot:
             spec, why = to_job(rec, runners, rec.get("baselines"))
             if spec is None:
                 skipped.append((rec, why))
+                continue
+            rule = skipped_by_rule(self.s["selection"].get("skip"), spec.runner, spec.module_id)
+            if rule:
+                skipped.append((rec, f"selection.skip: {rule}"))
                 continue
             runnable.append(spec.to_dict())
         return runnable, skipped
@@ -299,7 +333,12 @@ class Autopilot:
             lines = [ln for ln in p.stdout.splitlines() if ln.strip().startswith("{")]
             result = json.loads(lines[-1]) if lines else {"success": False, "error_msg": p.stderr[-3000:]}
         except subprocess.TimeoutExpired:
-            result = {"success": False, "error_msg": f"killed after {timeout_h} h"}
+            stopped = stop_job_containers(ctx.results)
+            result = {"success": False, "error_msg": f"stopped after {timeout_h} h (run_timeout_hours); "
+                                                     f"{len(stopped)} container(s) stopped"}
+        except BaseException:  # Ctrl+C or a crash: don't leave the tool running in Docker
+            stop_job_containers(ctx.results)
+            raise
         result["wall_s"] = round(time.time() - t0)
         if result.get("stderr_log") and Path(result["stderr_log"]).exists():
             result["stderr_tail"] = Path(result["stderr_log"]).read_text(errors="replace")[-4000:]
@@ -475,6 +514,10 @@ def main(argv=None) -> None:
     sub.add_parser("status")
     pr = sub.add_parser("pr", help="run one queued ProteoRunners PR task now (the oldest, or by key prefix)")
     pr.add_argument("key", nargs="?")
+    sk = sub.add_parser("skip", help="never run this job again (until 'unskip')")
+    sk.add_argument("key")
+    usk = sub.add_parser("unskip", help="allow a skipped job again")
+    usk.add_argument("key")
     rb = sub.add_parser("report-bug", help="queue a ProteoRunners bug for the PR agent by hand")
     rb.add_argument("title")
     rb.add_argument("details", help="what happens, with the exact evidence")
@@ -511,6 +554,12 @@ def main(argv=None) -> None:
         for row in ap.ledger.db.execute("SELECT * FROM maintenance ORDER BY updated DESC LIMIT 10"):
             what = row["title"] or f"add {row['runner']} {row['version']}"
             print(f"PR   {row['status']:<12} {what[:70]:<70} {row['pr_url'] or ''}")
+    elif args.cmd in ("skip", "unskip"):
+        status, updated = ("skipped", time.time()) if args.cmd == "skip" else ("interrupted", 0)
+        n = ap.ledger.db.execute("UPDATE jobs SET status=?, updated=? WHERE key LIKE ?",
+                                 (status, updated, args.key + "%")).rowcount
+        ap.ledger.db.commit()
+        print(f"{args.cmd}: {n} job(s)" + ("" if n else " (no job with that key in the ledger yet)"))
     elif args.cmd == "report-bug":
         new = ap.ledger.request_bugfix(args.title, f"Reported by hand.\n\n{args.details}", None, None)
         print("queued" if new else "already reported")

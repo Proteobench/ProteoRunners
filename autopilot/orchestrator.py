@@ -342,7 +342,20 @@ class Autopilot:
         result["wall_s"] = round(time.time() - t0)
         if result.get("stderr_log") and Path(result["stderr_log"]).exists():
             result["stderr_tail"] = Path(result["stderr_log"]).read_text(errors="replace")[-4000:]
+        if result.get("success"):
+            result["filter"] = self._filter_outputs(ctx, result)
         return result
+
+    def _filter_outputs(self, ctx, result: dict) -> str:
+        """Keep only the files ProteoBench reads on upload, as proteobench.nf's FILTER_OUTPUTS does
+        (run_single_job.py alone skips that step). Uses ProteoRunners' own keep-lists."""
+        rec = ctx.job_dir / "filter_input.json"
+        rec.write_text(json.dumps(result))
+        p = subprocess.run([self.s.get("runners_python", sys.executable),
+                            str(RUNNERS_ROOT / "nextflow" / "filter_outputs.py"), str(rec)],
+                           capture_output=True, text=True, timeout=600)
+        rec.unlink()
+        return "ok" if p.returncode == 0 else f"failed: {p.stderr[-500:]}"
 
     def _expectations(self, spec: dict, overrides: dict) -> dict:
         """The ProteoBench parameter value the run should report for the suggested change."""

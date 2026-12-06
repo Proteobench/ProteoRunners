@@ -384,3 +384,16 @@ def test_timeout_stops_containers(tmp_path, base_cfg, monkeypatch):
                          "config_path": tmp_path / "c.yaml", "results": tmp_path / "res"})()
     out = ap._run_proteorunners(ctx, 0.0001)
     assert stopped == [tmp_path / "res"] and "1 container(s) stopped" in out["error_msg"]
+
+
+def test_successful_run_is_filtered_to_upload_files(tmp_path, base_cfg):
+    ap = _autopilot(tmp_path, base_cfg)
+    out = tmp_path / "res" / "HYE" / "diann_v2.5.1"
+    (out / "lib").mkdir(parents=True)
+    for name in ("report.parquet", "report.log.txt", "report.stats.tsv", "lib/speclib.predicted.speclib"):
+        (out / name).write_text("x")
+    ctx = type("C", (), {"job_dir": tmp_path})()
+    status = ap._filter_outputs(ctx, {"success": True, "tool": "diann", "output_dir": str(out)})
+    assert status == "ok"
+    assert sorted(p.name for p in out.rglob("*")) == ["report.log.txt", "report.parquet"]
+    assert not (tmp_path / "filter_input.json").exists()

@@ -15,6 +15,8 @@ WorkingDirectory=/srv/proteobench/ProteoRunners
 EnvironmentFile=/etc/proteobench-autopilot/env
 # The agent runtime keeps its session files under $HOME; keep it inside the writable tree.
 Environment=HOME=/srv/proteobench/home
+# ProteoRunners' Nextflow scripts call plain `python3` and need 3.11+ with pyyaml: use the venv's.
+Environment=PATH=/srv/proteobench/venvs/autopilot/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/srv/proteobench/venvs/autopilot/bin/python autopilot/orchestrator.py \
     --config /etc/proteobench-autopilot/autopilot.yaml cycle
 # A cycle runs jobs one after another; give it most of a day.

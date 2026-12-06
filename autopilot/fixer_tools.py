@@ -26,6 +26,7 @@ from pathlib import Path
 import yaml
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from mapping import DATASET_FASTA
 from overlay import LocalSetup
 
 SERVER = "fix"
@@ -315,6 +316,12 @@ def build_tools(ctx: FixContext) -> list:
         with open(fasta, "rb") as f:
             if not f.read(1) == b">":
                 return _error(f"{fasta.name} does not start with '>', so it is not a FASTA")
+        expected = DATASET_FASTA.get(ctx.dataset)
+        if expected and fasta.name.split(".")[0] != expected:
+            return _error(f"{fasta.name} is not this dataset's FASTA: its ProteoBench module prescribes {expected} "
+                          f"(https://proteobench.cubimed.rub.de/fasta/{expected}.zip). Never substitute a variant. "
+                          "Find that file on the data roots or in the dataset archive; if it is not there, "
+                          "leave the dataset problem unfixed and say so.")
         cat = catalog().get(ctx.dataset) or {}
         fmt = (args.get("format") or cat.get("format") or "raw").lower()
         suffix = {"raw": ".raw", "mzml": ".mzml", "d": ".d", "mgf": ".mgf", "wiff": ".wiff"}.get(fmt, "." + fmt)

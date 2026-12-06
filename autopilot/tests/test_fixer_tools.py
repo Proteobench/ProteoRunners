@@ -90,7 +90,7 @@ def test_register_rejects_non_fasta_and_empty_folder(env):
     assert call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": str(bogus)})[0]
     empty = ctx.data_dir / "empty"
     empty.mkdir()
-    good = ctx.data_dir / "good.fasta"
+    good = ctx.data_dir / "ProteoBenchFASTA_MixedSpecies_HYE.fasta"
     good.write_text(">x\nPEPTIDE\n")
     assert call(tools, "register_dataset", {"path": str(empty), "fasta": str(good)})[0]
 
@@ -172,3 +172,11 @@ def test_fixer_reports_runners_bug(env):
     call(tools, "report_runners_bug", {"title": "setup.nf ignores --download_datasets without tools",
                                        "what_happened": "x", "evidence": "No datasets to download for this run"})
     assert ctx.bug_reports[0]["title"].startswith("setup.nf ignores")
+
+
+def test_register_refuses_a_fasta_the_module_does_not_prescribe(env):
+    ctx, tools, ds = env
+    wrong = ctx.data_dir / "ProteoBenchFASTA_DDAQuantification_noecoli.fasta"
+    wrong.write_text(">x\nPEPTIDE\n")
+    err, msg = call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": str(wrong)})
+    assert err and "ProteoBenchFASTA_MixedSpecies_HYE" in msg and not ctx.setup.load().get("datasets")

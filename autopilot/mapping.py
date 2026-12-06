@@ -28,6 +28,16 @@ MODULE_TO_DATASET = {
     # No ProteoRunners dataset yet: quant_lfq_DIA_ion_ZenoTOF, quant_lfq_DDA_peptidoform, denovo_DDA_HCD.
 }
 
+# ProteoRunners dataset -> stem of the FASTA its ProteoBench module prescribes (FASTA links in
+# docs/modules/**; the plasma module also uses the HYE FASTA). register_dataset refuses any other.
+DATASET_FASTA = {
+    **{d: "ProteoBenchFASTA_MixedSpecies_HYE" for d in (
+        "HYE_DDA_Orbitrap", "HYE_DDA_Astral", "HYE_Astral", "HYE_Astral_lowinput", "HYE_timsTOF_lowinput",
+        "HYE_AIF", "HYE_diaPASEF", "PYE_diaPASEF")},
+    "HYE_Astral_Single_Cell": "ProteoBenchFASTA_MixedSpecies_HY",
+    "Entrapment_DIA": "ProteoBenchFASTA_Entrapment_Human_with_contaminants_entrapment_pep",
+}
+
 # ProteoBench software_name -> ProteoRunners runner key.
 TOOL_TO_RUNNER = {
     "DIA-NN": "diann",

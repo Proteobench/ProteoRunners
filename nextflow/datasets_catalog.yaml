@@ -74,4 +74,4 @@ Entrapment_DIA:
   url: https://proteobench.cubimed.rub.de/raws/DIA-astral-entrapment/all_data_Entrapment_DIA_Astral.tar.gz
   acquisition: DIA
   format: raw
-  instrument: Orbitrap
+  instrument: Astral

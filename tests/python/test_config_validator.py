@@ -164,6 +164,20 @@ def test_validate_config_reports_problems(images, tmp_path):
     assert not any("UNUSED" in e for e in errors)
 
 
+def test_template_datasets_match_catalog():
+    """config.template.yaml's dataset metadata must agree with the catalog, and
+    an archive named for the Astral must be catalogued as Astral (MaxQuant maps
+    the instrument to --instrumentType, so a wrong value changes the search)."""
+    catalog = yaml.safe_load((ROOT / "nextflow" / "datasets_catalog.yaml").read_text())
+    template = yaml.safe_load((ROOT / "config.template.yaml").read_text())["datasets"]
+    for name, entry in catalog.items():
+        if "astral" in entry["url"].lower():
+            assert entry["instrument"] == "Astral", name
+        if name in template:
+            for key in ("acquisition", "format", "instrument"):
+                assert template[name][key] == entry[key], (name, key)
+
+
 def run_cli(*args):
     return subprocess.run([sys.executable, str(ROOT / "config_validator.py"), *args],
                           capture_output=True, text=True)

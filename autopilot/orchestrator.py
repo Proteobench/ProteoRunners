@@ -111,13 +111,16 @@ def stop_job_containers(results_dir: Path) -> list[str]:
     return stopped
 
 
-def skipped_by_rule(rules: list[str], runner: str, module_id: str) -> str | None:
-    """selection.skip entries are 'runner:module' or 'module' patterns with * wildcards."""
+def skipped_by_rule(rules: list[str], runner: str, module_id: str, version: str | None = None) -> str | None:
+    """selection.skip entries are 'runner:module' or 'module' patterns with * wildcards, optionally
+    '@version' (the job's target version; jobs without one never match a versioned rule)."""
     from fnmatch import fnmatch
 
     for rule in rules or []:
-        r_runner, _, r_module = rule.rpartition(":")
-        if (not r_runner or fnmatch(runner, r_runner)) and fnmatch(module_id, r_module):
+        body, _, r_version = rule.partition("@")
+        r_runner, _, r_module = body.rpartition(":")
+        if (not r_runner or fnmatch(runner, r_runner)) and fnmatch(module_id, r_module) \
+                and (not r_version or (version is not None and fnmatch(str(version), r_version))):
             return rule
     return None
 
@@ -213,7 +216,7 @@ class Autopilot:
             if spec is None:
                 skipped.append((rec, why))
                 continue
-            rule = skipped_by_rule(self.s["selection"].get("skip"), spec.runner, spec.module_id)
+            rule = skipped_by_rule(self.s["selection"].get("skip"), spec.runner, spec.module_id, spec.target_version)
             if rule:
                 skipped.append((rec, f"selection.skip: {rule}"))
                 continue

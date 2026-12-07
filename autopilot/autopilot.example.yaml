@@ -30,7 +30,8 @@ selection:
   kinds: [vary_parameter, new_release, new_version, thin_tool, missing_tool]
   modules: []                          # empty = every module with a ProteoRunners dataset
   runners: [sage, alphadia, diann, maxquant, fragpipe]
-  # Tool/module combinations not to run on this machine: 'runner:module' or 'module', * wildcards.
+  # Tool/module combinations not to run on this machine: 'runner:module' or 'module', * wildcards,
+  # optionally '@version' for one target version (e.g. "diann:*@2.6.1" while no image exists for it).
   # E.g. AlphaDIA on timsTOF data is far too slow over a network mount:
   skip: []
   #  - "alphadia:*timsTOF*"

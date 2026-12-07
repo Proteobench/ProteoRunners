@@ -358,6 +358,16 @@ def test_skip_rules():
     assert rule(rules, "alphadia", "quant_lfq_DIA_ion_Astral") is None
 
 
+def test_skip_rules_with_version():
+    rule = orchestrator.skipped_by_rule
+    rules = ["diann:*@2.6.1", "diann:*@2.7.*"]
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_Astral", "2.6.1") == "diann:*@2.6.1"
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_Astral", "2.7.0") == "diann:*@2.7.*"
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_Astral", "2.5.1") is None
+    assert rule(rules, "diann", "quant_lfq_DIA_ion_Astral", None) is None      # no target version: runs
+    assert rule(rules, "alphadia", "quant_lfq_DIA_ion_Astral", "2.6.1") is None
+
+
 def test_skip_rules_in_candidates(tmp_path, base_cfg):
     ap = _autopilot(tmp_path, base_cfg)
     recs = json.loads((HERE / "sample_recs.json").read_text())

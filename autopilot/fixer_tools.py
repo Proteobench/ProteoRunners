@@ -349,6 +349,11 @@ def build_tools(ctx: FixContext) -> list:
         image = args["image"]
         if not image_allowed(ctx.runner, image):
             return _error(f"{image} is not in the allowed repositories {IMAGE_ALLOWLIST.get(ctx.runner)}")
+        # A missing or private tag makes `docker pull` hang (seen: an hour on ghcr.io/bigbio/diann:2.6.1);
+        # the manifest lookup fails in seconds.
+        code, out = await _run(["docker", "manifest", "inspect", image], timeout=120, env=_clean_env())
+        if code != 0:
+            return _error(f"{image} is not in its registry (or not public), so it was not pulled: {out[-500:]}")
         code, out = await _run(["docker", "pull", image], timeout=3600, env=_clean_env())
         return _text(f"exit {code}\n{out}") if code == 0 else _error(f"exit {code}\n{out}")
 

@@ -180,3 +180,18 @@ def test_register_refuses_a_fasta_the_module_does_not_prescribe(env):
     wrong.write_text(">x\nPEPTIDE\n")
     err, msg = call(tools, "register_dataset", {"path": str(ds / "raws" / "DIA"), "fasta": str(wrong)})
     assert err and "ProteoBenchFASTA_MixedSpecies_HYE" in msg and not ctx.setup.load().get("datasets")
+
+
+def test_pull_image_checks_the_manifest_before_pulling(env, monkeypatch):
+    import fixer_tools
+
+    _, tools, _ = env
+    calls = []
+
+    async def fake_run(cmd, timeout, cwd=None, env=None):
+        calls.append(cmd[:3])
+        return (1, "unauthorized") if cmd[1] == "manifest" else (0, "pulled")
+
+    monkeypatch.setattr(fixer_tools, "_run", fake_run)
+    err, msg = call(tools, "pull_image", {"image": "mannlabs/alphadia:9.9.9"})
+    assert err and "not in its registry" in msg and calls == [["docker", "manifest", "inspect"]]

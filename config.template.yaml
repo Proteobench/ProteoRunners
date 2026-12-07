@@ -225,7 +225,7 @@ datasets:
     path: data/Entrapment_DIA
     acquisition: DIA
     format: raw
-    instrument: Orbitrap
+    instrument: Astral
     fasta: data/Entrapment_DIA/ProteoBenchFASTA_Entrapment_Human_with_contaminants_entrapment_pep.fasta
 
 

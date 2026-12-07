@@ -98,7 +98,7 @@ Available dataset names (source of truth: [`nextflow/datasets_catalog.yaml`](nex
 | `HYE_AIF` | DIA | raw | Orbitrap |
 | `HYE_diaPASEF` | DIA | d | timstof |
 | `PYE_diaPASEF` | DIA | d | timstof |
-| `Entrapment_DIA` | DIA | raw | Orbitrap |
+| `Entrapment_DIA` | DIA | raw | Astral |
 
 To run the wizard again regardless of completeness (e.g. to add a tool you skipped), add `--setup`:
 ```bash

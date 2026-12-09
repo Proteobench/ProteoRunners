@@ -164,6 +164,10 @@ class MaxQuantRunner(BaseRunner):
             ('proteinFdr', str(p["fdr_protein"])),
             ('matchBetweenRuns', str(p["mbr"])),
             ('minPeptideLength', str(p["min_peptide_length"])),
+            # MaxQuant otherwise adds its built-in contaminant FASTA to the
+            # search space; ProteoBench flags extra proteins and refuses the
+            # submission, so search only the module's FASTA.
+            ('includeContaminants', 'False'),
         ):
             el = root.find(tag)
             if el is not None and el.text != val:

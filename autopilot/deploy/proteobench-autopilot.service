@@ -1,0 +1,29 @@
+[Unit]
+Description=ProteoBench autopilot: one cycle of suggested runs
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=pbauto
+Group=pbauto
+# pbauto must be in the docker group (ProteoRunners starts every tool with docker run).
+SupplementaryGroups=docker
+WorkingDirectory=/srv/proteobench/ProteoRunners
+# ANTHROPIC_API_KEY=... and nothing else secret. The GitHub token is read from a file by
+# the orchestrator only when it opens a PR.
+EnvironmentFile=/etc/proteobench-autopilot/env
+# The agent runtime keeps its session files under $HOME; keep it inside the writable tree.
+Environment=HOME=/srv/proteobench/home
+# ProteoRunners' Nextflow scripts call plain `python3` and need 3.11+ with pyyaml: use the venv's.
+Environment=PATH=/srv/proteobench/venvs/autopilot/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/srv/proteobench/venvs/autopilot/bin/python autopilot/orchestrator.py \
+    --config /etc/proteobench-autopilot/autopilot.yaml cycle
+# A cycle runs jobs one after another; give it most of a day.
+TimeoutStartSec=22h
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/proteobench

@@ -25,6 +25,17 @@ from .base import DDA, ENZYME_MAP, MOD_REGISTRY, BaseRunner, infer_condition
 _MM_MOD_CATEGORY_FIXED    = "Common Fixed"
 _MM_MOD_CATEGORY_VARIABLE = "Common Variable"
 
+# Newer MetaMorpheus builds (e.g. smithchemwisc/metamorpheus:latest at
+# 1.0.0+ce01ed5a) embed mzLib's protease list in Proteomics.dll and ship no
+# ProteolyticDigestion/proteases.tsv, so the custom row can't be appended.
+# That embedded list already has the proline-restricted variants, under new
+# names (verified in the image: "trypsin|P" = K[P]|,R[P]|,
+# "chymotrypsin|P" = F[P]|,W[P]|,Y[P]|,L[P]|).
+_MM_EMBEDDED_PROTEASE_NAMES = {
+    "trypsin (don't cleave before proline)":      "trypsin|P",
+    "chymotrypsin (don't cleave before proline)": "chymotrypsin|P",
+}
+
 _VERSION_LINE_RE = re.compile(r"^MetaMorpheus: version .*$", re.MULTILINE)
 _mm_release_version_cache: dict[str, str | None] = {}
 
@@ -108,8 +119,12 @@ class MetaMorpheusRunner(BaseRunner):
             "threads":            self.global_cfg.get("threads_per_job", 16),
         }
 
-    def _write_search_task(self, output_dir: Path, normalize: bool) -> Path:
+    def _write_search_task(
+        self, output_dir: Path, normalize: bool, embedded_proteases: bool = False
+    ) -> Path:
         p = self.map_params()
+        if embedded_proteases:
+            p["enzyme"] = _MM_EMBEDDED_PROTEASE_NAMES.get(p["enzyme"], p["enzyme"])
 
         # MetaMorpheus has no automatic mass calibration inside the search task
         # (calibration is a separate task type), so tolerance 0 = "automatic"
@@ -236,6 +251,8 @@ FragmentationTerminus = "Both"
         # 10-column) proteases.tsv format, verified empirically against the
         # running image. Idempotent: skipped once the row is present.
         proteases_tsv = mm_settings_dir / "ProteolyticDigestion" / "proteases.tsv"
+        if not proteases_tsv.exists():
+            return  # embedded protease list: see _MM_EMBEDDED_PROTEASE_NAMES
         name = "trypsin (don't cleave before proline)"
         content = proteases_tsv.read_text()
         if name in content:
@@ -293,13 +310,17 @@ FragmentationTerminus = "Both"
         normalize = wants_normalize and (
             not input_files or self._write_experimental_design(input_files)
         )
-        task_path = self._write_search_task(output_dir, normalize=normalize)
+        mm_settings_dir = self._mm_settings_dir()
+        embedded_proteases = not (mm_settings_dir / "ProteolyticDigestion" / "proteases.tsv").exists()
+        task_path = self._write_search_task(
+            output_dir, normalize=normalize, embedded_proteases=embedded_proteases
+        )
         cmd = self.docker_run_prefix(self.docker_image())
         cmd += [
             "-t", str(task_path),
             "-d", str(fasta),
             "-s", *[str(f) for f in input_files],
             "-o", str(output_dir),
-            "--mmsettings", str(self._mm_settings_dir()),
+            "--mmsettings", str(mm_settings_dir),
         ]
         return cmd

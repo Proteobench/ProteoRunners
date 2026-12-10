@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from abc import ABC, abstractmethod
@@ -501,6 +502,39 @@ class BaseRunner(ABC):
     ) -> tuple[bool, str]:
         """Called after the subprocess exits. Return (success, error_msg), possibly overriding them."""
         return success, error_msg
+
+    STAGING_DIRNAME = "inputs"
+
+    def stage_inputs(self, input_files: list[Path], output_dir: Path) -> list[Path]:
+        """Symlink the input files into <output_dir>/inputs and return the links.
+
+        For tools that write next to their input files (MaxQuant's combined/
+        and per-run folders, MetaMorpheus's ExperimentalDesign.tsv). The
+        dataset folder may be read-only (a shared data mount) or shared with
+        other jobs, so those writes must land in the job's own output folder.
+        The link targets stay mounted: _docker_host_dirs() mounts each input
+        file's real parent directory at the same path.
+        """
+        staging = output_dir / self.STAGING_DIRNAME
+        staging.mkdir(parents=True, exist_ok=True)
+        staged = []
+        for f in input_files:
+            link = staging / f.name
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(f.resolve())
+            staged.append(link)
+        return staged
+
+    def remove_staged_inputs(self, output_dir: Path) -> None:
+        """Delete <output_dir>/inputs (only links and the tool's scratch files).
+
+        rmtree removes symlinks themselves and never follows them, so the
+        dataset files are untouched.
+        """
+        staging = output_dir / self.STAGING_DIRNAME
+        if staging.is_dir() and not staging.is_symlink():
+            shutil.rmtree(staging, ignore_errors=True)
 
     def _output_dir_path(self) -> Path:
         return (

@@ -266,6 +266,7 @@ FragmentationTerminus = "Both"
     def post_run_hook(
         self, input_files: list[Path], output_dir: Path, success: bool, error_msg: str
     ) -> tuple[bool, str]:
+        self.remove_staged_inputs(output_dir)
         if success:
             version = _mm_release_version(self.docker_image())
             if version:
@@ -277,7 +278,7 @@ FragmentationTerminus = "Both"
         return success, error_msg
 
     def _write_experimental_design(self, input_files: list[Path]) -> bool:
-        """Write MetaMorpheus's ExperimentalDesign.tsv next to the spectra files.
+        """Write MetaMorpheus's ExperimentalDesign.tsv next to the (staged) spectra files.
 
         Required for label-free normalization (search_params.normalize=true);
         without it MetaMorpheus silently skips quantification entirely, so
@@ -306,6 +307,10 @@ FragmentationTerminus = "Both"
         return True
 
     def build_command(self, input_files: list[Path], fasta: Path, output_dir: Path) -> list[str]:
+        # ExperimentalDesign.tsv must sit next to the spectra files; stage links
+        # in the output folder so the dataset folder is never written to.
+        if input_files:
+            input_files = self.stage_inputs(input_files, output_dir)
         wants_normalize = self.search_params.get("normalize", True)
         normalize = wants_normalize and (
             not input_files or self._write_experimental_design(input_files)

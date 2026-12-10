@@ -329,6 +329,10 @@ class MaxQuantRunner(BaseRunner):
         dll = self._cmd_dll()
         mqpar = output_dir / "mqpar.xml"
 
+        # MaxQuant writes combined/ and per-run folders next to the raw files,
+        # so run it on links in the (writable) output folder, never in the
+        # dataset folder itself, which may be read-only or shared.
+        input_files = self.stage_inputs(input_files, output_dir)
         self._raw_folder = input_files[0].parent  # stored for post_run_hook
 
         # --create refuses to overwrite an existing mqpar.xml.
@@ -377,7 +381,7 @@ class MaxQuantRunner(BaseRunner):
         """
         raw_folder = getattr(self, '_raw_folder', None)
         if raw_folder is None and input_files:
-            raw_folder = input_files[0].parent
+            raw_folder = output_dir / self.STAGING_DIRNAME
 
         if raw_folder is None:
             if success:
@@ -389,6 +393,7 @@ class MaxQuantRunner(BaseRunner):
         peptides_txt = combined_src / "txt" / "peptides.txt"
 
         if not combined_src.exists():
+            self.remove_staged_inputs(output_dir)
             if success:
                 return False, f"MaxQuant: combined/ not found at {combined_src}"
             return success, error_msg
@@ -400,6 +405,7 @@ class MaxQuantRunner(BaseRunner):
             shutil.rmtree(combined_dst)
         shutil.move(str(combined_src), str(combined_dst))
         logger.info("[maxquant] moved combined/ from %s to %s", combined_src, combined_dst)
+        self.remove_staged_inputs(output_dir)
 
         if not has_results:
             return False, f"MaxQuant: combined/txt/peptides.txt missing or empty in {combined_dst}"

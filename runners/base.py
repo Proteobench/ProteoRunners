@@ -469,7 +469,9 @@ class BaseRunner(ABC):
             cmd += ["--gpus", "all"]
         for d in self._docker_host_dirs():
             cmd += ["-v", f"{d}:{d}"]
-        for host, container in extra_mounts or []:
+        # Staged inputs (see stage_inputs) after the directory mounts: docker
+        # mounts parents first, so each lands on its placeholder.
+        for host, container in [*getattr(self, "_staged_mounts", []), *(extra_mounts or [])]:
             cmd += ["-v", f"{host}:{container}:ro"]
         for k, v in (env or {}).items():
             cmd += ["-e", f"{k}={v}"]
@@ -506,31 +508,43 @@ class BaseRunner(ABC):
     STAGING_DIRNAME = "inputs"
 
     def stage_inputs(self, input_files: list[Path], output_dir: Path) -> list[Path]:
-        """Symlink the input files into <output_dir>/inputs and return the links.
+        """Make the input files appear in <output_dir>/inputs and return those paths.
 
         For tools that write next to their input files (MaxQuant's combined/
         and per-run folders, MetaMorpheus's ExperimentalDesign.tsv). The
         dataset folder may be read-only (a shared data mount) or shared with
         other jobs, so those writes must land in the job's own output folder.
-        The link targets stay mounted: _docker_host_dirs() mounts each input
-        file's real parent directory at the same path.
+
+        Each input gets an empty placeholder (file, or folder for a Bruker .d)
+        here, and docker_run_prefix() bind-mounts the real input onto it,
+        read-only. Symlinks don't work: the .NET Thermo RAW reader in MaxQuant
+        and MetaMorpheus does not follow them ("Error opening RAW file!",
+        empty MaxQuant tables).
         """
         staging = output_dir / self.STAGING_DIRNAME
         staging.mkdir(parents=True, exist_ok=True)
         staged = []
+        self._staged_mounts: list[tuple[str, str]] = []
         for f in input_files:
-            link = staging / f.name
-            if link.is_symlink():
-                link.unlink()
-            link.symlink_to(f.resolve())
-            staged.append(link)
+            dst = staging / f.name
+            # Remove an old link or placeholder first, so creating the
+            # placeholder can never write through a link into the dataset.
+            if dst.is_symlink() or dst.is_file():
+                dst.unlink()
+            if f.is_dir():
+                dst.mkdir(exist_ok=True)
+            else:
+                dst.touch(exist_ok=False)
+            self._staged_mounts.append((str(f.resolve()), str(dst)))
+            staged.append(dst)
         return staged
 
     def remove_staged_inputs(self, output_dir: Path) -> None:
-        """Delete <output_dir>/inputs (only links and the tool's scratch files).
+        """Delete <output_dir>/inputs (placeholders and the tool's scratch files).
 
-        rmtree removes symlinks themselves and never follows them, so the
-        dataset files are untouched.
+        Only called after the container has exited, when the bind mounts are
+        gone and the placeholders are empty files on the host again. rmtree
+        never follows symlinks, so a dataset is never touched.
         """
         staging = output_dir / self.STAGING_DIRNAME
         if staging.is_dir() and not staging.is_symlink():

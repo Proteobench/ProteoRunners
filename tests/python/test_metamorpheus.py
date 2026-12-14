@@ -37,3 +37,11 @@ def test_search_task_protease_name(tmp_path):
     assert f'Protease = "{TRYPSIN_NO_P}"' in old
     new = runner._write_search_task(tmp_path, normalize=False, embedded_proteases=True).read_text()
     assert 'Protease = "trypsin|P"' in new
+
+
+def test_search_task_uses_only_deconvoluted_charges(tmp_path):
+    # With UseProvidedPrecursorInfo = true, MetaMorpheus also searches the charge from the scan
+    # header, which can fall outside MinAssumedChargeState..MaxAssumedChargeState.
+    task = _runner(tmp_path)._write_search_task(tmp_path, normalize=False).read_text()
+    assert "UseProvidedPrecursorInfo = false" in task
+    assert "DoPrecursorDeconvolution = true" in task

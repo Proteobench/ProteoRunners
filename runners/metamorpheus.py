@@ -169,7 +169,7 @@ MaxThreadsToUsePerFile = {p['threads']}
 ListOfModsFixed = "{p['fixed_mods']}"
 ListOfModsVariable = "{p['var_mods']}"
 DoPrecursorDeconvolution = true
-UseProvidedPrecursorInfo = true
+UseProvidedPrecursorInfo = false
 TotalPartitions = 1
 {tol_lines}
 QValueThreshold = {p['fdr']}

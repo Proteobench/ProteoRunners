@@ -1,0 +1,76 @@
+# ProteoBench autopilot settings. Copy to /etc/proteobench-autopilot/autopilot.yaml (or anywhere)
+# and pass it with --config. Paths are absolute.
+
+# Your working ProteoRunners config: images, datasets on disk, threads. The autopilot copies
+# from it per job and never edits it. Run `nextflow run proteobench.nf` with it once by hand first.
+proteorunners_config: /srv/proteobench/runs/config.yaml
+
+# Python of an environment with `proteobench` installed from a checkout that includes the
+# recommender (PR #1193). Used for suggestions and for the local check of each result.
+proteobench_python: /srv/proteobench/venvs/proteobench/bin/python
+
+# Python of the environment the orchestrator runs in (pyyaml + claude-agent-sdk). Defaults to
+# the one running the orchestrator.
+# runners_python: /srv/proteobench/venvs/autopilot/bin/python
+
+# Ledger, plan cache, per-job review folders, maintenance worktrees, cycle summaries.
+# Keep this on a local disk (the ledger is SQLite, which doesn't lock reliably over sshfs/NFS).
+state_dir: /srv/proteobench/autopilot
+
+# Where tool outputs go (one subfolder per job). Default: inside each job folder under state_dir.
+# Can be a writable network mount; the autopilot checks it responds before starting a job.
+# results_dir: /mnt/thestral_rw/results
+
+model_run: claude-sonnet-5-5          # run agent: config choices and failure diagnosis
+model_fix: claude-sonnet-5-5          # fixer agent: finds datasets, adds tool versions locally
+model_maintenance: claude-opus-5-5    # optional PR agent (maintenance.open_prs)
+plan_max_age_hours: 20
+
+selection:
+  kinds: [vary_parameter, new_release, new_version, thin_tool, missing_tool]
+  modules: []                          # empty = every module with a ProteoRunners dataset
+  runners: [sage, alphadia, diann, maxquant, fragpipe]
+  # Tool/module combinations not to run on this machine: 'runner:module' or 'module', * wildcards,
+  # optionally '@version' for one target version (e.g. "diann:*@2.6.1" while no image exists for it).
+  # E.g. AlphaDIA on timsTOF data is far too slow over a network mount:
+  skip: []
+  #  - "alphadia:*timsTOF*"
+  #  - "alphadia:*diaPASEF*"
+  #  - "alphadia:quant_lfq_DIA_ion_plasma"
+
+limits:
+  jobs_per_cycle: 3
+  maintenance_per_cycle: 1
+  run_attempts: 3                      # docker runs per job (the agent fixes its config in between)
+  run_timeout_hours: 12
+  agent_max_turns: 60                  # per agent session
+  agent_budget_usd: 3.0                # per job or maintenance task, all sessions together
+  daily_budget_usd: 25.0               # hard stop for the day
+  cooldown_days: 30                    # before the same suggestion (or a failed fix) is tried again
+  fixes_per_job: 2                     # fixer calls per job
+
+# The fixer agent repairs local setup when a job is blocked: finds the dataset on the data
+# roots (or downloads it), prepares the FASTA, pulls the image or adds the tool version.
+# Its changes go to <state_dir>/local_setup.yaml; your ProteoRunners config.yaml is never edited.
+fixer:
+  enabled: true
+  data_roots:                          # where to look for ProteoBench data (searched, never written)
+    - /mnt/thestral
+  data_dir: /srv/proteobench/autopilot/data   # writable: prepared FASTAs, downloads
+  allow_downloads: true                # download from the ProteoBench server when not on the data roots
+
+# Pull requests to ProteoRunners: fixes for bugs the agents ran into (reported with evidence),
+# and tool versions the fixer added locally. Off: bug reports are only recorded (see `status`).
+maintenance:
+  open_prs: false
+  # Install nf-test (README of ProteoRunners) so fixes to the Nextflow scripts are tested before a PR.
+  repo: Proteobench/ProteoRunners      # where PRs go
+  base_branch: main
+  # Where branches are pushed. Leave unset to push to `repo` itself; set it to your fork
+  # (e.g. yourname/ProteoRunners) when your token can only write to the fork. If the token
+  # may not open the PR on `repo`, the report gives a one-click link to open it.
+  # push_repo: yourname/ProteoRunners
+  # Fine-grained token with Contents read/write (+ Pull requests read/write if it may open the PR).
+  # For `repo` itself: resource owner = the organization. For a fork: resource owner = you.
+  # Readable only by the autopilot user. Agents never see it.
+  github_token_file: /etc/proteobench-autopilot/github_token

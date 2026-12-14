@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the ProteoBench autopilot every night
+
+[Timer]
+OnCalendar=*-*-* 19:13
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
